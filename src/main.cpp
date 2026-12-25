@@ -1,0 +1,282 @@
+#include <algorithm>
+#include "board.h"
+#include "buzzer.h"
+#include "clock.h"
+#include "clock_logic.h"
+#include "config.h"
+#include "display.h"
+#include "esp_attr.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "input.h"
+#include "net.h"
+#include "sticky_sht40.h"
+#include "storage.h"
+#include "timers.h"
+#include "ui.h"
+
+namespace {
+
+constexpr char kTag[] = "app";
+constexpr uint32_t kMagic = 0x53544B31;
+constexpr int64_t kExpiredKeepMs = 3600 * 1000;
+constexpr size_t kSlots = sizeof(kWeatherSlots) / sizeof(kWeatherSlots[0]);
+
+// Survives deep sleep, not a reset.
+struct Retained {
+    uint32_t magic;
+    Weather weather;
+    NetCache net;
+    int64_t last_attempt;     // UTC seconds of the last update, good or bad
+    int64_t last_sync;        // UTC seconds of the last clock sync
+    Page page;                // page left on the screen
+    bool update_failed;
+    bool low_battery_shown;
+};
+RTC_DATA_ATTR Retained r;
+
+TimerList timers;
+Battery battery;
+int draft = 0;
+bool display_ready = false;
+
+void ensure_display()
+{
+    if (display_ready) return;
+    ESP_ERROR_CHECK(display_init());
+    display_ready = true;
+}
+
+void draw(bool full = false)
+{
+    ensure_display();
+    const UiState s = {r.page, clock_ms(), clock_valid(), r.update_failed, buzzer_ringing(), draft,
+                       battery.percent, board_external_power(), &r.weather, &timers};
+    ui_draw(display_gfx(), s);
+    if ((full ? display_full() : display_partial()) != ESP_OK) display_full();
+    r.low_battery_shown = false;
+}
+
+void timers_changed()
+{
+    storage_save_timers(timers);
+    const int64_t end = timers_next_end(timers);
+    buzzer_schedule_alarm(end < 0 ? -1 : std::max<int64_t>(0, end - clock_ms()));
+}
+
+// Marks due timers; true if any has just ended (the sound is then on).
+bool check_expired()
+{
+    if (!timers_expire(timers, clock_ms())) return false;
+    ESP_LOGI(kTag, "Timer ended");
+    buzzer_start_alarm();
+    timers_changed();
+    r.page = Page::Timers;
+    return true;
+}
+
+void update_weather()
+{
+    const int64_t now = clock_ms() / 1000;
+    const bool sync = !clock_valid() || now - r.last_sync > kNtpEverySeconds || now < r.last_sync;
+    const NetResult net = net_update(r.weather, r.net, sync);
+    if (net.clock_shift_ms) {
+        timers_shift(timers, net.clock_shift_ms);      // durations stay the same
+        timers_changed();
+    }
+    const int64_t after = clock_ms() / 1000;
+    if (net.time_ok) r.last_sync = after;
+    r.update_failed = !net.weather_ok;
+    r.last_attempt = after;
+    battery = board_battery();
+    if (clock_valid()) storage_log_battery(after, battery, board_external_power());
+}
+
+int64_t next_update() { return next_weather_slot(r.last_attempt, kWeatherSlots, kSlots); }
+
+[[noreturn]] void deep_sleep()
+{
+    if (display_ready) display_sleep();
+    const int64_t now = clock_ms() / 1000;
+    // Without a clock the slots mean nothing: just retry every few hours.
+    const int64_t seconds = clock_valid() ? std::max<int64_t>(next_update() - now, 5) : 3 * 3600;
+    board_deep_sleep(seconds * 1000);
+}
+
+void add_timer(const char *name, int minutes)
+{
+    // Whole new minutes start at the tap, so the count begins at the full value.
+    if (!timers_add(timers, name, clock_ms() + minutes * 60000LL)) return;    // all six running
+    timers_changed();
+}
+
+void start_draft()
+{
+    if (!draft) return;
+    char name[16];
+    ui_duration(name, sizeof(name), draft);
+    add_timer(name, draft);
+    draft = 0;
+}
+
+void show_page(Page page) { if (r.page != page) { r.page = page; draft = 0; } }
+
+void handle(const InputEvent &e)
+{
+    const UiState s = {r.page, clock_ms(), clock_valid(), false, false, draft, -1, false, &r.weather, &timers};
+    buzzer_click();
+    switch (e.key) {
+    case Key::Up: show_page(Page::Weather); return;
+    case Key::Down: show_page(Page::Timers); return;
+    case Key::Ok:
+        if (r.page == Page::Weather) update_weather(); else start_draft();
+        return;
+    case Key::Tap: break;
+    }
+    const UiHit hit = ui_hit(s, e.x, e.y);
+    switch (hit.action) {
+    case UiAction::None: return;
+    case UiAction::ShowWeather: show_page(Page::Weather); return;
+    case UiAction::ShowTimers: show_page(Page::Timers); return;
+    case UiAction::CancelTimer: timers_remove(timers, hit.value); timers_changed(); return;
+    case UiAction::AddPreset: add_timer(kPresets[hit.value].name, kPresets[hit.value].minutes); return;
+    case UiAction::AddMinutes: draft = std::min(draft + hit.value, kMaxDraftMinutes); return;
+    case UiAction::ResetDraft: draft = 0; return;
+    case UiAction::StartDraft: start_draft(); return;
+    }
+}
+
+// Awake and responsive, until nothing has happened for a while.
+void interact()
+{
+    input_touch(true);
+    int64_t idle_at = esp_timer_get_time() + kIdleMs * 1000LL;
+    bool was_ringing = buzzer_ringing();
+    while (true) {
+        InputEvent e;
+        bool redraw = false;
+        if (input_wait(e, 50)) {
+            do {                                       // take quick taps together
+                if (buzzer_ringing()) buzzer_stop_alarm(); else handle(e);
+            } while (input_wait(e, 0));
+            redraw = true;
+            idle_at = esp_timer_get_time() + kIdleMs * 1000LL;
+        }
+        if (check_expired()) { redraw = true; idle_at = esp_timer_get_time() + kIdleMs * 1000LL; }
+        const bool ringing = buzzer_ringing();
+        if (ringing != was_ringing) { was_ringing = ringing; redraw = true; }
+        if (redraw) draw();
+        if (ringing) idle_at = std::max(idle_at, esp_timer_get_time() + 5000000LL);
+        if (esp_timer_get_time() >= idle_at) break;
+    }
+    input_touch(false);
+    if (draft) { draft = 0; draw(); }                  // do not leave a half-set timer on screen
+}
+
+// Light sleep with a refresh each minute. Returns when someone is needed.
+void sleep_with_timers()
+{
+    if (r.page != Page::Timers) { r.page = Page::Timers; draw(); }
+    while (timers_running(timers)) {
+        display_standby();
+        const int64_t now = clock_ms();
+        const int64_t end = timers_next_end(timers);
+        // Skip a minute update that would still be drawing at the deadline.
+        int64_t until = (now / 60000 + 1) * 60000;
+        if (until > end - 4000) until = end;
+        const WakeCause cause = board_light_sleep(until - now);
+        clock_resync();
+        const int64_t left = timers_next_end(timers) - clock_ms();
+        buzzer_schedule_alarm(std::max<int64_t>(left, 0));
+        if (cause != WakeCause::Timer) {
+            input_ignore_held();
+            buzzer_click();
+            if (cause == WakeCause::Up) r.page = Page::Weather;
+            if (check_expired() || cause == WakeCause::Up) draw();
+            return;
+        }
+        if (check_expired()) { draw(); return; }
+        if (until != end) {
+            battery = board_battery();
+            draw();
+            if (check_expired()) { draw(); return; }
+        }
+    }
+}
+
+}  // namespace
+
+extern "C" void app_main()
+{
+    const WakeCause cause = board_wake_cause();
+    ESP_ERROR_CHECK(board_init());
+    storage_init();
+    sticky_sht40_init(board_sensor_bus());
+    clock_init();
+    if (cause == WakeCause::Reset || r.magic != kMagic) {
+        r = Retained{};
+        r.magic = kMagic;
+        storage_print_battery_log();
+    }
+    storage_load_timers(timers);
+    if (!clock_valid() && timers_running(timers)) timers = TimerList{};   // end times are meaningless
+    if (timers_purge(timers, clock_ms(), kExpiredKeepMs)) storage_save_timers(timers);
+    battery = board_battery();
+    ESP_LOGI(kTag, "Wake %d, battery %d%%, %.1f mAh, %d mV", static_cast<int>(cause), battery.percent,
+             battery.remaining_raw / 10.0, battery.voltage_mv);
+
+    if (battery.percent >= 0 && battery.percent <= kLowBatteryPercent && !board_external_power() &&
+        !timers_running(timers)) {
+        if (!r.low_battery_shown) {
+            ensure_display();
+            ui_draw_low_battery(display_gfx());
+            display_full();
+            display_sleep();
+            r.low_battery_shown = true;
+        }
+        board_deep_sleep(0);
+    }
+
+    buzzer_init();
+    if (timers_running(timers)) timers_changed();      // re-arm after a reset
+
+    if (cause == WakeCause::Timer && !timers_running(timers)) {
+        const int64_t slot = next_update();
+        // The sleep clock can run fast: finish the wait if this is well too early.
+        if (clock_valid() && slot - clock_ms() / 1000 > 180) deep_sleep();
+        update_weather();
+        r.last_attempt = std::max(r.last_attempt, clock_valid() ? slot : 0);
+        r.page = Page::Weather;
+        draw(true);
+        deep_sleep();
+    }
+
+    input_init();
+    if (cause == WakeCause::Reset) {
+        r.page = timers_running(timers) ? Page::Timers : Page::Weather;
+        update_weather();
+        check_expired();
+        draw(true);
+    } else {
+        buzzer_click();
+        const Page before = r.page;
+        if (cause == WakeCause::Up) r.page = Page::Weather;
+        if (cause == WakeCause::Down) r.page = Page::Timers;
+        const bool update = cause == WakeCause::Ok && r.page == Page::Weather;
+        input_touch(true);
+        if (update) update_weather();
+        // Leave the screen alone when it already shows the right thing.
+        if (update || r.page != before || r.low_battery_shown || r.page == Page::Timers) draw(true);
+    }
+
+    while (true) {
+        interact();
+        if (timers_running(timers)) { sleep_with_timers(); continue; }
+        if (clock_valid() && next_update() <= clock_ms() / 1000) {     // was due while timers ran
+            update_weather();
+            r.page = Page::Weather;
+            draw(true);
+        }
+        deep_sleep();
+    }
+}

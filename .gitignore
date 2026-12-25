@@ -1,0 +1,6 @@
+include/secrets.h
+.pio/
+.pio-core/
+sdkconfig.sticky*
+preview/
+.DS_Store
