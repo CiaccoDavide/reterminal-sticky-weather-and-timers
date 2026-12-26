@@ -193,6 +193,11 @@ void weather_page(const Pen &p, const UiState &s)
 {
     const Weather &w = *s.weather;
     const int today = w.updated && s.clock_valid ? find_day(w, local_date(s.now_ms / 1000)) : -1;
+    if (today < 0 && w.updated && !s.update_failed) {          // older than the days it covers
+        p.text(kScreenW / 2, 300, Text::NotUpdated, L, kInner, Align::Center);
+        p.text(kScreenW / 2, 366, p.la[Text::PressOk], M, kInner, Align::Center, Black, false);
+        return;
+    }
     if (today < 0) {
         p.text(kScreenW / 2, 300, Text::Offline, L, kInner, Align::Center);
         // Hints stay in small letters, for easier reading.
@@ -207,14 +212,9 @@ void weather_page(const Pen &p, const UiState &s)
     p.g.text(p.rtl ? kMargin : kScreenW - kMargin, 40, text, huge, p.rtl ? Align::Left : Align::Right);
 
     clock_text(hour, sizeof(hour), w.updated * 1000);
-    const int32_t updated_on = local_date(w.updated);
-    if (updated_on != w.days[today].date) {
-        char day[12];
-        date_text(day, sizeof(day), p.la, p.la.short_date, updated_on);
-        snprintf(stamp, sizeof(stamp), "%s %s", p.rtl ? hour : day, p.rtl ? day : hour);
-    } else {
-        snprintf(stamp, sizeof(stamp), "%s", hour);
-    }
+    char day[24];
+    date_text(day, sizeof(day), p.la, p.la.short_date, local_date(w.updated));
+    snprintf(stamp, sizeof(stamp), "%s %s", p.rtl ? hour : day, p.rtl ? day : hour);
     with_time(text, sizeof(text), p.la[Text::Updated], stamp);
     int used = 0;
     if (s.update_failed) {

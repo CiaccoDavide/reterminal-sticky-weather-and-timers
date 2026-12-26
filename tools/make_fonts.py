@@ -52,7 +52,7 @@ COMPANIONS = {
 }
 LATIN = "".join(map(chr, range(32, 127))) + "".join(map(chr, range(0xA1, 0x100))) + "ŒœŸ’"
 CYRILLIC = "".join(map(chr, range(0x410, 0x450))) + "ЁёЄєІіЇїҐґ"
-LARGE_KEYS = "today tomorrow offline no_timers min hours hours_min low".split()
+LARGE_KEYS = "today tomorrow not_updated offline no_timers min hours hours_min low".split()
 
 
 def fetch(path):

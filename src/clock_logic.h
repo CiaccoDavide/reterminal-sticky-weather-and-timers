@@ -7,8 +7,6 @@
 // far enough to agree with the RTC second.
 int64_t clock_reconcile_ms(int64_t cpu_ms, int64_t rtc_seconds);
 
-// First automatic update strictly after `after` (UTC seconds, local slots).
-int64_t next_weather_slot(int64_t after, const uint16_t *slots, size_t count);
 
 // Local calendar date as yyyymmdd.
 int32_t local_date(int64_t utc);

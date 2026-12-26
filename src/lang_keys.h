@@ -12,6 +12,7 @@ enum class Text {
     Timers,
     Offline,
     OfflineHint,
+    PressOk,
     NoTimers,
     Ends,
     Done,

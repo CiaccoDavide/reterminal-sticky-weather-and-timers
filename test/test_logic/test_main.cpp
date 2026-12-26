@@ -14,8 +14,6 @@
 void setUp() { setenv("TZ", kTimezone, 1); tzset(); }
 void tearDown() {}
 
-static constexpr size_t kSlots = sizeof(kWeatherSlots) / sizeof(kWeatherSlots[0]);
-static int64_t slot(int64_t t) { return next_weather_slot(t, kWeatherSlots, kSlots); }
 
 // --- timers ---
 static void test_timers_sort_and_expire_together()
@@ -84,15 +82,15 @@ static void test_reconcile()
     TEST_ASSERT_EQUAL(5400, clock_reconcile_ms(5400, 5));
     TEST_ASSERT_EQUAL(5999, clock_reconcile_ms(6300, 5));
 }
-static void test_slots_and_dst()
+static void test_daylight_saving_day_change()
 {
-    const int64_t d25 = utc_from_civil(2026, 12, 25, 0, 0, 0);     // 01:00 local
-    TEST_ASSERT_EQUAL(d25 + 5 * 3600, slot(d25));                  // 06:00
-    TEST_ASSERT_EQUAL(d25 + 8 * 3600, slot(d25 + 5 * 3600));       // strictly after
-    TEST_ASSERT_EQUAL(d25 + 23 * 3600 + 300, slot(d25 + 21 * 3600)); // 00:05 next day
-    // Clocks go forward on 28 March 2027: 06:00 is 04:00 UTC instead of 05:00.
-    TEST_ASSERT_EQUAL(utc_from_civil(2027, 3, 28, 4, 0, 0), slot(utc_from_civil(2027, 3, 28, 0, 0, 0)));
-    TEST_ASSERT_EQUAL(utc_from_civil(2027, 10, 31, 5, 0, 0), slot(utc_from_civil(2027, 10, 31, 0, 0, 0)));
+    // Midnight is 23:00 UTC in winter and 22:00 UTC in summer.
+    TEST_ASSERT_EQUAL(20270327, local_date(utc_from_civil(2027, 3, 27, 22, 59, 59)));
+    TEST_ASSERT_EQUAL(20270328, local_date(utc_from_civil(2027, 3, 27, 23, 0, 0)));
+    TEST_ASSERT_EQUAL(20270328, local_date(utc_from_civil(2027, 3, 28, 21, 59, 59)));
+    TEST_ASSERT_EQUAL(20270329, local_date(utc_from_civil(2027, 3, 28, 22, 0, 0)));
+    TEST_ASSERT_EQUAL(20271031, local_date(utc_from_civil(2027, 10, 31, 22, 59, 59)));
+    TEST_ASSERT_EQUAL(20271101, local_date(utc_from_civil(2027, 10, 31, 23, 0, 0)));
 }
 static void test_dates()
 {
@@ -192,6 +190,11 @@ static void test_showcase()
     Scene stale(Page::Weather, kDefaultTheme, 0, true);
     stale.state.now_ms += 86400000; stale.state.update_failed = true;
     draw(stale, "state_stale");
+    for (uint8_t la : {0, 10, 11, 12}) {
+        Scene old(Page::Weather, 0, la, false);
+        old.state.now_ms += 20 * 86400000LL;
+        snprintf(name, sizeof(name), "outdated_%s", kLanguages[la].code); draw(old, name);
+    }
     Scene ringing(Page::Timers, kDefaultTheme, 0, true);
     ringing.state.ringing = true; ringing.state.draft_minutes = 0;
     draw(ringing, "state_ringing");
@@ -222,6 +225,14 @@ static void test_all_text_fits()
                 s.weather.days[i] = {date_add(local_date(now), i), -28, -18, codes[(i + month) % 13], 100};
             draw(s);
         }
+        for (uint8_t code : codes) {                   // every condition beside the longest date
+            Scene s(Page::Weather, th, la, false);
+            s.weather.updated = utc_from_civil(2027, 12, 28, 21, 28, 0);
+            s.weather.now_code = code;
+            for (int i = 0; i < s.weather.count; ++i) s.weather.days[i].date = date_add(20271228, i);
+            s.state.now_ms = s.weather.updated * 1000;
+            draw(s);
+        }
         check("weather");
         Scene t(Page::Timers, th, la, false);
         for (int round = 0; round < 3; ++round) {
@@ -236,6 +247,7 @@ static void test_all_text_fits()
         t.timers = {}; draw(t); check("no timers");
         draw(Scene(Page::Settings, th, la, false)); check("settings");
         Scene offline(Page::Weather, th, la, false); offline.weather = {}; draw(offline); check("offline");
+        Scene old(Page::Weather, th, la, false); old.state.now_ms += 20 * 86400000LL; draw(old); check("outdated");
         Gfx g(frame, false); ui_draw_low_battery(g, {th, la, 0}); check("low battery");
     }
     TEST_ASSERT_EQUAL(0, bad);
@@ -277,6 +289,19 @@ static void test_prefs()
     TEST_ASSERT_FALSE(prefs_valid({kThemeCount, 0, 0}));
     TEST_ASSERT_FALSE(prefs_valid({0, kLanguageCount, 0}));
     TEST_ASSERT_FALSE(prefs_valid({0, 0, 255}));
+}
+// Three days later, an old forecast must be read from the right day.
+static void test_old_forecast_uses_right_day()
+{
+    static uint8_t later[kFrameBytes];
+    Scene s(Page::Weather, 0, 0, false);
+    s.state.now_ms += 3 * 86400000LL;
+    draw(s); memcpy(later, frame, sizeof(later));
+    Weather &w = s.weather;
+    for (int i = 3; i < w.count; ++i) w.days[i - 3] = w.days[i];
+    w.count -= 3;
+    draw(s);
+    TEST_ASSERT_EQUAL_MEMORY(later, frame, kFrameBytes);
 }
 static void test_dark_is_exact_negative()
 {
@@ -320,11 +345,11 @@ int main()
     RUN_TEST(test_timers_sort_and_expire_together); RUN_TEST(test_timers_full_list);
     RUN_TEST(test_timers_cancel_shift_purge); RUN_TEST(test_minutes_left);
     RUN_TEST(test_timers_reload_and_corruption); RUN_TEST(test_reconcile);
-    RUN_TEST(test_slots_and_dst); RUN_TEST(test_dates);
+    RUN_TEST(test_daylight_saving_day_change); RUN_TEST(test_dates);
     RUN_TEST(test_weather_good); RUN_TEST(test_weather_bad_keeps_old);
     RUN_TEST(test_language_tables); RUN_TEST(test_capitals_and_templates); RUN_TEST(test_prefs);
     RUN_TEST(test_missing_character_is_noticed);
-    RUN_TEST(test_all_text_fits); RUN_TEST(test_dark_is_exact_negative); RUN_TEST(test_showcase);
+    RUN_TEST(test_all_text_fits); RUN_TEST(test_old_forecast_uses_right_day); RUN_TEST(test_dark_is_exact_negative); RUN_TEST(test_showcase);
     RUN_TEST(test_hits); RUN_TEST(test_flip_is_half_turn);
     return UNITY_END();
 }

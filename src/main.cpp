@@ -19,17 +19,16 @@
 namespace {
 
 constexpr char kTag[] = "app";
-constexpr uint32_t kMagic = 0x53544B32;
+constexpr uint32_t kMagic = 0x53544B33;
 constexpr int64_t kExpiredKeepMs = 3600 * 1000;
-constexpr size_t kSlots = sizeof(kWeatherSlots) / sizeof(kWeatherSlots[0]);
 
 // Survives deep sleep, not a reset.
 struct Retained {
     uint32_t magic;
     Weather weather;
     NetCache net;
-    int64_t last_attempt;     // UTC seconds of the last update, good or bad
     int64_t last_sync;        // UTC seconds of the last clock sync
+    int32_t drawn_date;       // local date on the screen
     Page page;                // page left on the screen
     bool update_failed;
     bool low_battery_shown;
@@ -42,6 +41,13 @@ Battery battery;
 int draft = 0;
 bool display_ready = false;
 bool clean_redraw = false;     // the next drawing changes everything: use a full refresh
+
+int32_t today() { return clock_valid() ? local_date(clock_ms() / 1000) : 0; }
+
+void log_battery()
+{
+    if (clock_valid()) storage_log_battery(clock_ms() / 1000, battery, board_external_power());
+}
 
 void ensure_display()
 {
@@ -61,6 +67,7 @@ void draw(bool full = false)
     clean_redraw = false;
     if ((full ? display_full() : display_partial()) != ESP_OK) display_full();
     r.low_battery_shown = false;
+    r.drawn_date = today();
 }
 
 void timers_changed()
@@ -90,23 +97,17 @@ void update_weather()
         timers_shift(timers, net.clock_shift_ms);      // durations stay the same
         timers_changed();
     }
-    const int64_t after = clock_ms() / 1000;
-    if (net.time_ok) r.last_sync = after;
+    if (net.time_ok) r.last_sync = clock_ms() / 1000;
     r.update_failed = !net.weather_ok;
-    r.last_attempt = after;
     battery = board_battery();
-    if (clock_valid()) storage_log_battery(after, battery, board_external_power());
+    log_battery();
 }
 
-int64_t next_update() { return next_weather_slot(r.last_attempt, kWeatherSlots, kSlots); }
-
+// Until a button is pressed: nothing is scheduled.
 [[noreturn]] void deep_sleep()
 {
     if (display_ready) display_sleep();
-    const int64_t now = clock_ms() / 1000;
-    // Without a clock the slots mean nothing: just retry every few hours.
-    const int64_t seconds = clock_valid() ? std::max<int64_t>(next_update() - now, 5) : 3 * 3600;
-    board_deep_sleep(seconds * 1000);
+    board_deep_sleep(0);
 }
 
 void add_timer(int8_t preset, int minutes)
@@ -168,22 +169,25 @@ void handle(const InputEvent &e)
 void interact()
 {
     input_touch(true);
-    int64_t idle_at = esp_timer_get_time() + kIdleMs * 1000LL;
+    const auto idle_end = [] {
+        return esp_timer_get_time() + (r.page == Page::Weather ? kIdleWeatherMs : kIdleMs) * 1000LL;
+    };
+    int64_t idle_at = idle_end();
     bool was_ringing = buzzer_ringing();
     while (true) {
         InputEvent e;
-        bool redraw = false;
+        bool redraw = false, active = false;
         if (input_wait(e, 50)) {
             do {                                       // take quick taps together
                 if (buzzer_ringing()) buzzer_stop_alarm(); else handle(e);
             } while (input_wait(e, 0));
-            redraw = true;
-            idle_at = esp_timer_get_time() + kIdleMs * 1000LL;
+            redraw = active = true;
         }
-        if (check_expired()) { redraw = true; idle_at = esp_timer_get_time() + kIdleMs * 1000LL; }
+        if (check_expired()) redraw = active = true;
         const bool ringing = buzzer_ringing();
         if (ringing != was_ringing) { was_ringing = ringing; redraw = true; }
         if (redraw) draw();
+        if (active) idle_at = idle_end();              // counted from the finished picture
         if (ringing) idle_at = std::max(idle_at, esp_timer_get_time() + 5000000LL);
         if (esp_timer_get_time() >= idle_at) break;
     }
@@ -260,19 +264,12 @@ extern "C" void app_main()
         board_deep_sleep(0);
     }
 
+    // Only happens after going to sleep with a stuck button: see board_deep_sleep.
+    if (cause == WakeCause::Timer && !timers_running(timers)) deep_sleep();
+    if (cause != WakeCause::Reset) log_battery();
+
     buzzer_init();
     if (timers_running(timers)) timers_changed();      // re-arm after a reset
-
-    if (cause == WakeCause::Timer && !timers_running(timers)) {
-        const int64_t slot = next_update();
-        // The sleep clock can run fast: finish the wait if this is well too early.
-        if (clock_valid() && slot - clock_ms() / 1000 > 180) deep_sleep();
-        update_weather();
-        r.last_attempt = std::max(r.last_attempt, clock_valid() ? slot : 0);
-        r.page = Page::Weather;
-        draw(true);
-        deep_sleep();
-    }
 
     input_init();
     if (cause == WakeCause::Reset) {
@@ -289,17 +286,12 @@ extern "C" void app_main()
         input_touch(true);
         if (update) update_weather();
         // Leave the screen alone when it already shows the right thing.
-        if (update || r.page != before || r.low_battery_shown || r.page == Page::Timers) draw(true);
+        if (update || r.page != before || r.drawn_date != today() || r.low_battery_shown || r.page == Page::Timers) draw(true);
     }
 
     while (true) {
         interact();
-        if (timers_running(timers)) { sleep_with_timers(); continue; }
-        if (clock_valid() && next_update() <= clock_ms() / 1000) {     // was due while timers ran
-            update_weather();
-            r.page = Page::Weather;
-            draw(true);
-        }
-        deep_sleep();
+        if (!timers_running(timers)) deep_sleep();
+        sleep_with_timers();
     }
 }

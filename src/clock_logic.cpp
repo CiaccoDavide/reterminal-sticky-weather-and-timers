@@ -23,25 +23,6 @@ int64_t utc_from_civil(int year, int month, int day, int hour, int minute, int s
     return days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second;
 }
 
-int64_t next_weather_slot(int64_t after, const uint16_t *slots, size_t count)
-{
-    for (int day = 0; day < 3; ++day) {
-        for (size_t i = 0; i < count; ++i) {
-            time_t base = static_cast<time_t>(after);
-            struct tm t;
-            localtime_r(&base, &t);
-            t.tm_mday += day;
-            t.tm_hour = slots[i] / 60;
-            t.tm_min = slots[i] % 60;
-            t.tm_sec = 0;
-            t.tm_isdst = -1;
-            const int64_t candidate = mktime(&t);
-            if (candidate > after) return candidate;
-        }
-    }
-    return after + 6 * 3600;
-}
-
 int32_t local_date(int64_t utc)
 {
     const time_t value = static_cast<time_t>(utc);

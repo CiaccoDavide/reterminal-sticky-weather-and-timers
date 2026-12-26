@@ -72,6 +72,10 @@ void storage_log_battery(int64_t utc, const Battery &b, bool external)
     if (b.remaining_raw < 0) return;
     static History h;
     load(h);
+    if (h.next) {                          // at most hourly, unless the cable was moved
+        const Sample &last = h.items[(h.next - 1) % 64];
+        if (utc >= last.utc && utc - last.utc < 3600 && last.external == external) return;
+    }
     Sample &s = h.items[h.next++ % 64];
     s = {};
     s.utc = static_cast<uint32_t>(utc);

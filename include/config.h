@@ -15,14 +15,14 @@ constexpr uint32_t kAlarmToneAHz = 2400;
 constexpr uint32_t kAlarmToneBHz = 3200;
 
 // --- Weather ----------------------------------------------------------------
-// Local times of the automatic updates, as minutes after midnight, ascending.
-constexpr uint16_t kWeatherSlots[] = {5, 360, 540, 720, 900, 1080, 1260};
+// The forecast is downloaded only when OK is pressed, and once after a reset.
 constexpr char kTimezone[] = "CET-1CEST,M3.5.0,M10.5.0/3";
 constexpr uint32_t kWifiTimeoutMs = 10000;
 constexpr uint32_t kNtpEverySeconds = 24 * 3600;
 
 // --- Power ------------------------------------------------------------------
-constexpr uint32_t kIdleMs = 30000;         // awake time after the last input
+constexpr uint32_t kIdleWeatherMs = 10000;  // awake time after the last input, weather page
+constexpr uint32_t kIdleMs = 30000;         // the same on the other pages
 constexpr int kLowBatteryPercent = 5;
 
 // --- Look -------------------------------------------------------------------
