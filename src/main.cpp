@@ -19,7 +19,7 @@
 namespace {
 
 constexpr char kTag[] = "app";
-constexpr uint32_t kMagic = 0x53544B33;
+constexpr uint32_t kMagic = 0x53544B34;
 constexpr int64_t kExpiredKeepMs = 3600 * 1000;
 
 // Survives deep sleep, not a reset.
@@ -29,6 +29,7 @@ struct Retained {
     NetCache net;
     int64_t last_sync;        // UTC seconds of the last clock sync
     int32_t drawn_date;       // local date on the screen
+    Usage usage;              // for the battery log
     Page page;                // page left on the screen
     bool update_failed;
     bool low_battery_shown;
@@ -40,13 +41,15 @@ Prefs prefs;
 Battery battery;
 int draft = 0;
 bool display_ready = false;
+int64_t light_us = 0;          // light sleep since the start
 bool clean_redraw = false;     // the next drawing changes everything: use a full refresh
 
 int32_t today() { return clock_valid() ? local_date(clock_ms() / 1000) : 0; }
 
 void log_battery()
 {
-    if (clock_valid()) storage_log_battery(clock_ms() / 1000, battery, board_external_power());
+    if (clock_valid() && storage_log_battery(clock_ms() / 1000, battery, board_external_power(), board_wake_current(), r.usage))
+        r.usage = {};
 }
 
 void ensure_display()
@@ -107,6 +110,8 @@ void update_weather()
 [[noreturn]] void deep_sleep()
 {
     if (display_ready) display_sleep();
+    r.usage.light_sleep_ms += static_cast<uint32_t>(light_us / 1000);
+    r.usage.awake_ms += static_cast<uint32_t>((esp_timer_get_time() - light_us) / 1000);
     board_deep_sleep(0);
 }
 
@@ -209,7 +214,9 @@ void sleep_with_timers()
         // Skip a minute update that would still be drawing at the deadline.
         int64_t until = (now / 60000 + 1) * 60000;
         if (until > end - 4000) until = end;
+        const int64_t asleep_at = esp_timer_get_time();
         const WakeCause cause = board_light_sleep(until - now);
+        light_us += esp_timer_get_time() - asleep_at;
         clock_resync();
         const int64_t left = timers_next_end(timers) - clock_ms();
         buzzer_schedule_alarm(std::max<int64_t>(left, 0));

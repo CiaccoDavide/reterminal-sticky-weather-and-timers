@@ -62,7 +62,7 @@ Early release. Checked so far, on one unit with the SSD1677 display controller:
 | Translations | Written by an AI assistant, not yet reviewed by native speakers |
 | Touch accuracy, alarm sound, light sleep during timers | Implemented, not yet verified on the device |
 | SSD2677 display controller | Supported by the driver, not tested |
-| Battery life | Not yet measured, so no figure is claimed |
+| Battery life | Under investigation: an early reading showed much higher use than expected, about 25 mA on average over 6 hours |
 
 ## Themes
 
@@ -335,7 +335,15 @@ The firmware records the remaining charge when you wake it, at most once an hour
 pio device monitor -p PORT
 ```
 
-The log is printed at start-up as `utc,remaining_mAh,mV,external`.
+The log is printed at start-up, one line per reading:
+
+| Column | Meaning |
+|---|---|
+| `utc` | Unix time |
+| `remaining_mAh`, `mV` | Battery charge and voltage |
+| `external` | 1 if connected to USB |
+| `sleep_mA` | Current just before waking. Negative means the battery was discharging |
+| `awake_s`, `light_sleep_s` | Seconds awake and in light sleep since the previous reading |
 
 ## Architecture
 

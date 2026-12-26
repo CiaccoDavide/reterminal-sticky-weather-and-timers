@@ -7,6 +7,7 @@
 esp_err_t board_init();
 i2c_master_bus_handle_t board_sensor_bus();
 bool board_external_power();
+int board_wake_current();              // before this wake, in 0.1 mA; negative = discharging
 
 struct Battery { int percent; int remaining_raw; int voltage_mv; };   // -1 = unknown; raw = 0.1 mAh
 Battery board_battery();

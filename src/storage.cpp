@@ -1,4 +1,5 @@
 #include "storage.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include "esp_log.h"
@@ -7,7 +8,13 @@
 
 static nvs_handle_t s_nvs;
 
-struct Sample { uint32_t utc; uint16_t remaining_raw, voltage_mv; uint8_t external, pad[3]; };
+struct Sample {
+    uint32_t utc;
+    uint16_t remaining_raw, voltage_mv;
+    int16_t current_raw;
+    uint16_t awake_s, light_s;
+    uint8_t external, pad;
+};
 struct History { uint32_t next; Sample items[64]; };
 
 void storage_init()
@@ -64,17 +71,17 @@ void storage_set_clock_synced()
 static void load(History &h)
 {
     size_t size = sizeof(h);
-    if (nvs_get_blob(s_nvs, "battery", &h, &size) != ESP_OK || size != sizeof(h)) memset(&h, 0, sizeof(h));
+    if (nvs_get_blob(s_nvs, "battery2", &h, &size) != ESP_OK || size != sizeof(h)) memset(&h, 0, sizeof(h));
 }
 
-void storage_log_battery(int64_t utc, const Battery &b, bool external)
+bool storage_log_battery(int64_t utc, const Battery &b, bool external, int wake_current, const Usage &usage)
 {
-    if (b.remaining_raw < 0) return;
+    if (b.remaining_raw < 0) return false;
     static History h;
     load(h);
     if (h.next) {                          // at most hourly, unless the cable was moved
         const Sample &last = h.items[(h.next - 1) % 64];
-        if (utc >= last.utc && utc - last.utc < 3600 && last.external == external) return;
+        if (utc >= last.utc && utc - last.utc < 3600 && last.external == external) return false;
     }
     Sample &s = h.items[h.next++ % 64];
     s = {};
@@ -82,17 +89,20 @@ void storage_log_battery(int64_t utc, const Battery &b, bool external)
     s.remaining_raw = static_cast<uint16_t>(b.remaining_raw);
     s.voltage_mv = static_cast<uint16_t>(b.voltage_mv < 0 ? 0 : b.voltage_mv);
     s.external = external;
-    nvs_set_blob(s_nvs, "battery", &h, sizeof(h));
-    nvs_commit(s_nvs);
+    s.current_raw = static_cast<int16_t>(wake_current);
+    s.awake_s = static_cast<uint16_t>(std::min<uint32_t>(usage.awake_ms / 1000, 65535));
+    s.light_s = static_cast<uint16_t>(std::min<uint32_t>(usage.light_sleep_ms / 1000, 65535));
+    return nvs_set_blob(s_nvs, "battery2", &h, sizeof(h)) == ESP_OK && nvs_commit(s_nvs) == ESP_OK;
 }
 
 void storage_print_battery_log()
 {
     static History h;
     load(h);
-    printf("battery log: utc,remaining_mAh,mV,external\n");
+    printf("battery log: utc,remaining_mAh,mV,external,sleep_mA,awake_s,light_sleep_s\n");
     for (uint32_t i = h.next > 64 ? h.next - 64 : 0; i < h.next; ++i) {
         const Sample &s = h.items[i % 64];
-        printf("%lu,%.1f,%u,%u\n", static_cast<unsigned long>(s.utc), s.remaining_raw / 10.0, s.voltage_mv, s.external);
+        printf("%lu,%.1f,%u,%u,%.1f,%u,%u\n", static_cast<unsigned long>(s.utc), s.remaining_raw / 10.0, s.voltage_mv,
+               s.external, s.current_raw / 10.0, s.awake_s, s.light_s);
     }
 }

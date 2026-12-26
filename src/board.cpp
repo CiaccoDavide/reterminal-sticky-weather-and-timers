@@ -22,6 +22,7 @@ constexpr gpio_num_t pin(int n) { return static_cast<gpio_num_t>(n); }
 
 i2c_master_bus_handle_t s_bus = nullptr;
 i2c_master_dev_handle_t s_gauge = nullptr;
+int s_wake_current = 0;
 
 struct Output { int gpio; int level; };
 // Levels at start-up. The first two keep the board powered.
@@ -109,9 +110,16 @@ esp_err_t board_init()
     gauge.dev_addr_length = I2C_ADDR_BIT_LEN_7;
     gauge.device_address = BQ27220_I2C_ADDR;
     gauge.scl_speed_hz = 400000;
-    return i2c_master_bus_add_device(s_bus, &gauge, &s_gauge);
+    ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(s_bus, &gauge, &s_gauge), kTag, "gauge");
+    // The gauge measures once a second, so just after waking this is still the
+    // current drawn during sleep.
+    uint16_t raw;
+    if (bq27220_read_word(s_gauge, 0x0C, raw)) s_wake_current = static_cast<int16_t>(raw);
+    ESP_LOGI(kTag, "Current at wake: %.1f mA, read %lld ms after start", s_wake_current / 10.0, esp_timer_get_time() / 1000);
+    return ESP_OK;
 }
 
+int board_wake_current() { return s_wake_current; }
 i2c_master_bus_handle_t board_sensor_bus() { return s_bus; }
 bool board_external_power() { return gpio_get_level(pin(PIN_EXTERNAL_POWER)) != 0; }
 
@@ -145,7 +153,7 @@ void board_deep_sleep(int64_t ms)
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
     if (mask) ESP_ERROR_CHECK(esp_sleep_enable_ext1_wakeup_io(mask, ESP_EXT1_WAKEUP_ANY_LOW));
     if (ms > 0 || !mask) esp_sleep_enable_timer_wakeup(std::max<int64_t>(ms > 0 ? ms : 3600000, 1000) * 1000);
-    ESP_LOGI(kTag, "Deep sleep, %lld s", ms / 1000);
+    ESP_LOGI(kTag, "Deep sleep until a button is pressed");
     fflush(stdout);
     uart_wait_tx_idle_polling(UART_NUM_0);
     hold_outputs(true);

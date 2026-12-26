@@ -12,5 +12,7 @@ void storage_save_prefs(const Prefs &prefs);
 bool storage_clock_synced();
 void storage_set_clock_synced();
 // Battery history, to measure real consumption. Printed on the serial port at reset.
-void storage_log_battery(int64_t utc, const Battery &battery, bool external);
+// At most one reading an hour. True if stored.
+struct Usage { uint32_t awake_ms, light_sleep_ms; };     // since the last stored reading
+bool storage_log_battery(int64_t utc, const Battery &battery, bool external, int wake_current, const Usage &usage);
 void storage_print_battery_log();
