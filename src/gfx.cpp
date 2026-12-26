@@ -63,7 +63,9 @@ void Gfx::line(float x0, float y0, float x1, float y1, float t, Ink ink)
     }
 }
 
-static uint32_t next_code(const char *&s)
+TextAudit g_text_audit;
+
+uint32_t utf8_next(const char *&s)
 {
     const uint8_t c = static_cast<uint8_t>(*s++);
     if (c < 0x80) return c;
@@ -73,32 +75,48 @@ static uint32_t next_code(const char *&s)
     return code;
 }
 
-static const Glyph *find_glyph(const Font &f, uint32_t code)
+int utf8_put(char *out, uint32_t c)
 {
-    const Glyph *end = f.glyphs + f.count;
-    const Glyph *g = std::lower_bound(f.glyphs, end, code, [](const Glyph &a, uint32_t c) { return a.code < c; });
-    return g != end && g->code == code ? g : nullptr;
+    if (c < 0x80) { out[0] = static_cast<char>(c); return 1; }
+    if (c < 0x800) { out[0] = static_cast<char>(0xC0 | c >> 6); out[1] = static_cast<char>(0x80 | (c & 63)); return 2; }
+    out[0] = static_cast<char>(0xE0 | c >> 12);
+    out[1] = static_cast<char>(0x80 | (c >> 6 & 63));
+    out[2] = static_cast<char>(0x80 | (c & 63));
+    return 3;
 }
 
-int Gfx::text_width(const char *s, const Font &font)
+static const Glyph *find_glyph(const Face &face, uint32_t code, const Font *&font)
+{
+    for (const Font *f : face.chain) {
+        if (!f) continue;
+        const Glyph *end = f->glyphs + f->count;
+        const Glyph *g = std::lower_bound(f->glyphs, end, code, [](const Glyph &a, uint32_t c) { return a.code < c; });
+        if (g != end && g->code == code) { font = f; return g; }
+    }
+    return nullptr;
+}
+
+int Gfx::text_width(const char *s, const Face &face)
 {
     int w = 0;
-    while (*s) if (const Glyph *g = find_glyph(font, next_code(s))) w += g->advance;
+    const Font *f;
+    while (*s) if (const Glyph *g = find_glyph(face, utf8_next(s), f)) w += g->advance;
     return w;
 }
 
-int Gfx::text(int x, int y, const char *s, const Font &font, Align align, Ink ink)
+int Gfx::text(int x, int y, const char *s, const Face &face, Align align, Ink ink)
 {
-    const int width = text_width(s, font);
+    const int width = text_width(s, face);
     if (align == Align::Center) x -= width / 2;
     if (align == Align::Right) x -= width;
     while (*s) {
-        const Glyph *g = find_glyph(font, next_code(s));
-        if (!g) continue;
+        const Font *f;
+        const Glyph *g = find_glyph(face, utf8_next(s), f);
+        if (!g) { ++g_text_audit.missing; continue; }
         const int stride = (g->w + 7) / 8;
         for (int j = 0; j < g->h; ++j)
             for (int i = 0; i < g->w; ++i)
-                if (font.bits[g->offset + j * stride + i / 8] & (0x80 >> (i & 7))) pixel(x + g->x + i, y + g->y + j, ink);
+                if (f->bits[g->offset + j * stride + i / 8] & (0x80 >> (i & 7))) pixel(x + g->x + i, y + g->y + j, ink);
         x += g->advance;
     }
     return width;

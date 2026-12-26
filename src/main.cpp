@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstring>
 #include "board.h"
 #include "buzzer.h"
 #include "clock.h"
@@ -18,7 +19,7 @@
 namespace {
 
 constexpr char kTag[] = "app";
-constexpr uint32_t kMagic = 0x53544B31;
+constexpr uint32_t kMagic = 0x53544B32;
 constexpr int64_t kExpiredKeepMs = 3600 * 1000;
 constexpr size_t kSlots = sizeof(kWeatherSlots) / sizeof(kWeatherSlots[0]);
 
@@ -36,9 +37,11 @@ struct Retained {
 RTC_DATA_ATTR Retained r;
 
 TimerList timers;
+Prefs prefs;
 Battery battery;
 int draft = 0;
 bool display_ready = false;
+bool clean_redraw = false;     // the next drawing changes everything: use a full refresh
 
 void ensure_display()
 {
@@ -50,9 +53,12 @@ void ensure_display()
 void draw(bool full = false)
 {
     ensure_display();
-    const UiState s = {r.page, clock_ms(), clock_valid(), r.update_failed, buzzer_ringing(), draft,
+    display_gfx().set_invert(prefs.dark);
+    const UiState s = {r.page, prefs, clock_ms(), clock_valid(), r.update_failed, buzzer_ringing(), draft,
                        battery.percent, board_external_power(), &r.weather, &timers};
     ui_draw(display_gfx(), s);
+    full |= clean_redraw;
+    clean_redraw = false;
     if ((full ? display_full() : display_partial()) != ESP_OK) display_full();
     r.low_battery_shown = false;
 }
@@ -103,33 +109,41 @@ int64_t next_update() { return next_weather_slot(r.last_attempt, kWeatherSlots, 
     board_deep_sleep(seconds * 1000);
 }
 
-void add_timer(const char *name, int minutes)
+void add_timer(int8_t preset, int minutes)
 {
     // Whole new minutes start at the tap, so the count begins at the full value.
-    if (!timers_add(timers, name, clock_ms() + minutes * 60000LL)) return;    // all six running
+    if (!timers_add(timers, preset, static_cast<uint16_t>(minutes), clock_ms() + minutes * 60000LL)) return;    // all six running
     timers_changed();
 }
 
 void start_draft()
 {
     if (!draft) return;
-    char name[16];
-    ui_duration(name, sizeof(name), draft);
-    add_timer(name, draft);
+    add_timer(kCustomTimer, draft);
     draft = 0;
 }
 
 void show_page(Page page) { if (r.page != page) { r.page = page; draft = 0; } }
 
+void set_prefs(const Prefs &p)
+{
+    if (!memcmp(&p, &prefs, sizeof(p))) return;
+    prefs = p;
+    storage_save_prefs(prefs);
+    clean_redraw = true;
+}
+
 void handle(const InputEvent &e)
 {
-    const UiState s = {r.page, clock_ms(), clock_valid(), false, false, draft, -1, false, &r.weather, &timers};
+    const UiState s = {r.page, prefs, clock_ms(), clock_valid(), false, false, draft, -1, false, &r.weather, &timers};
     buzzer_click();
     switch (e.key) {
     case Key::Up: show_page(Page::Weather); return;
     case Key::Down: show_page(Page::Timers); return;
     case Key::Ok:
-        if (r.page == Page::Weather) update_weather(); else start_draft();
+        if (r.page == Page::Weather) update_weather();
+        else if (r.page == Page::Timers) start_draft();
+        else show_page(Page::Weather);
         return;
     case Key::Tap: break;
     }
@@ -138,8 +152,12 @@ void handle(const InputEvent &e)
     case UiAction::None: return;
     case UiAction::ShowWeather: show_page(Page::Weather); return;
     case UiAction::ShowTimers: show_page(Page::Timers); return;
+    case UiAction::ShowSettings: show_page(Page::Settings); return;
+    case UiAction::SetTheme: { Prefs p = prefs; p.theme = static_cast<uint8_t>(hit.value); set_prefs(p); return; }
+    case UiAction::SetLanguage: { Prefs p = prefs; p.language = static_cast<uint8_t>(hit.value); set_prefs(p); return; }
+    case UiAction::ToggleDark: { Prefs p = prefs; p.dark = !p.dark; set_prefs(p); return; }
     case UiAction::CancelTimer: timers_remove(timers, hit.value); timers_changed(); return;
-    case UiAction::AddPreset: add_timer(kPresets[hit.value].name, kPresets[hit.value].minutes); return;
+    case UiAction::AddPreset: add_timer(static_cast<int8_t>(hit.value), kPresets[hit.value].minutes); return;
     case UiAction::AddMinutes: draft = std::min(draft + hit.value, kMaxDraftMinutes); return;
     case UiAction::ResetDraft: draft = 0; return;
     case UiAction::StartDraft: start_draft(); return;
@@ -170,7 +188,10 @@ void interact()
         if (esp_timer_get_time() >= idle_at) break;
     }
     input_touch(false);
-    if (draft) { draft = 0; draw(); }                  // do not leave a half-set timer on screen
+    // Leave neither a half-set timer nor the settings on the sleeping screen.
+    const bool settings = r.page == Page::Settings;
+    if (settings) r.page = Page::Weather;
+    if (draft || settings) { draft = 0; if (!settings || !timers_running(timers)) draw(settings); }
 }
 
 // Light sleep with a refresh each minute. Returns when someone is needed.
@@ -219,6 +240,7 @@ extern "C" void app_main()
         storage_print_battery_log();
     }
     storage_load_timers(timers);
+    prefs = storage_load_prefs();
     if (!clock_valid() && timers_running(timers)) timers = TimerList{};   // end times are meaningless
     if (timers_purge(timers, clock_ms(), kExpiredKeepMs)) storage_save_timers(timers);
     battery = board_battery();
@@ -229,7 +251,8 @@ extern "C" void app_main()
         !timers_running(timers)) {
         if (!r.low_battery_shown) {
             ensure_display();
-            ui_draw_low_battery(display_gfx());
+            display_gfx().set_invert(prefs.dark);
+            ui_draw_low_battery(display_gfx(), prefs);
             display_full();
             display_sleep();
             r.low_battery_shown = true;

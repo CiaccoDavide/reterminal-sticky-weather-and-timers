@@ -5,16 +5,19 @@
 #include "clock_logic.h"
 #include "config.h"
 
+#define FONTS(n) extern const Font kFont##n##XS, kFont##n##S, kFont##n##M, kFont##n##L;
+FONTS(SansJa) FONTS(SerifJa) FONTS(RoundJa) FONTS(SansZh) FONTS(SerifZh) FONTS(SansAr) FONTS(SerifAr)
+#define ROLES(n) {&kFont##n##XS, &kFont##n##S, &kFont##n##M, &kFont##n##L}
+
 namespace {
 
 constexpr int kMargin = 20;
 constexpr int kInner = kScreenW - 2 * kMargin;
 
-struct Box { int x, y, w, h; };
 bool inside(const Box &b, int x, int y) { return x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h; }
 
-// Touch targets, shared by drawing and hit testing.
-constexpr Box tab_box(int i) { return {i * 240, 744, 240, 56}; }
+// Touch targets, shared by drawing and hit testing. Mirrored for right-to-left languages.
+constexpr Box kTabs[3] = {{0, 744, 200, 56}, {200, 744, 200, 56}, {400, 744, 80, 56}};
 constexpr int kRowY = 58, kRowH = 52;
 constexpr Box cancel_box(int i) { return {kScreenW - kMargin - 56, kRowY + i * kRowH, 56 + kMargin, kRowH}; }
 constexpr Box preset_box(int i) { return {kMargin + (i % 3) * 150, 384 + (i / 3) * 74, 140, 66}; }
@@ -22,157 +25,107 @@ constexpr int kAdders[4] = {1, 5, 10, 30};
 constexpr Box adder_box(int i) { return {kMargin + i * 112, 600, 104, 58}; }
 constexpr Box kReset = {330, 540, 130, 52};
 constexpr Box kStart = {kMargin, 668, kInner, 64};
+// Settings: seven themes and the light/dark switch, then the languages.
+constexpr Box theme_box(int i) { return {kMargin + (i % 2) * 226, 84 + (i / 2) * 50, 214, 44}; }
+constexpr Box language_box(int i) { return {kMargin + (i % 2) * 226, 322 + (i / 2) * 59, 214, 52}; }
+static_assert(language_box(kLanguageCount - 1).y + 52 <= 738, "too many languages for the settings page");
 
-const char *const kDays[] = {"DOM", "LUN", "MAR", "MER", "GIO", "VEN", "SAB"};
-const char *const kMonths[] = {"gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio",
-                               "agosto", "settembre", "ottobre", "novembre", "dicembre"};
+enum Role { XS, S, M, L };
+const Font *const kJapanese[3][4] = {ROLES(SansJa), ROLES(SerifJa), ROLES(RoundJa)};
+const Font *const kChinese[3][4] = {ROLES(SansZh), ROLES(SerifZh), ROLES(SansZh)};
+const Font *const kArabic[3][4] = {ROLES(SansAr), ROLES(SerifAr), ROLES(SansAr)};
 
-struct Point { float x, y; };
+// Everything needed to put text on a page in one theme and language.
+struct Pen {
+    Gfx &g;
+    const Theme &th;
+    const Language &la;
+    bool rtl, chinese;
 
-// Filled polygon, even-odd rule.
-void fill_poly(Gfx &g, const Point *p, int n, Ink ink)
-{
-    float top = p[0].y, bottom = p[0].y;
-    for (int i = 1; i < n; ++i) { top = std::min(top, p[i].y); bottom = std::max(bottom, p[i].y); }
-    for (int y = static_cast<int>(top); y <= bottom; ++y) {
-        float cross[16];
-        int count = 0;
-        for (int i = 0; i < n && count < 16; ++i) {
-            const Point &a = p[i], &b = p[(i + 1) % n];
-            if ((a.y <= y) != (b.y <= y)) cross[count++] = a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y);
-        }
-        std::sort(cross, cross + count);
-        for (int i = 0; i + 1 < count; i += 2)
-            for (int x = static_cast<int>(cross[i]); x <= cross[i + 1]; ++x) g.pixel(x, y, ink);
-    }
-}
+    Pen(Gfx &gfx, const Prefs &p)
+        : g(gfx), th(kThemes[p.theme]), la(kLanguages[p.language]), rtl(la.rtl), chinese(p.language == language_index("zh-Hans")) {}
 
-void outline(Gfx &g, const Point *p, int n, float thickness)
-{
-    fill_poly(g, p, n, White);
-    for (int i = 0; i < n; ++i) g.line(p[i].x, p[i].y, p[(i + 1) % n].x, p[(i + 1) % n].y, thickness, Black);
-}
-
-// Faceted cloud.
-void cloud(Gfx &g, float x, float y, float s)
-{
-    static constexpr Point shape[] = {{.14f, .74f}, {.05f, .64f}, {.05f, .52f}, {.15f, .42f}, {.25f, .42f}, {.25f, .30f},
-                                      {.38f, .17f}, {.56f, .17f}, {.69f, .30f}, {.69f, .38f}, {.83f, .38f}, {.94f, .49f},
-                                      {.94f, .63f}, {.83f, .74f}};
-    constexpr int n = sizeof(shape) / sizeof(shape[0]);
-    Point p[n];
-    for (int i = 0; i < n; ++i) p[i] = {x + shape[i].x * s, y + shape[i].y * s};
-    outline(g, p, n, std::max(2.0f, s * .05f));
-}
-
-// Octagonal sun with a solid core.
-void sun(Gfx &g, float cx, float cy, float s)
-{
-    static constexpr float a = .924f, b = .383f, c = .707f;
-    static constexpr Point corner[8] = {{a, b}, {b, a}, {-b, a}, {-a, b}, {-a, -b}, {-b, -a}, {b, -a}, {a, -b}};
-    static constexpr Point ray[8] = {{1, 0}, {c, c}, {0, 1}, {-c, c}, {-1, 0}, {-c, -c}, {0, -1}, {c, -c}};
-    Point ring[8], core[8];
-    for (int i = 0; i < 8; ++i) {
-        ring[i] = {cx + corner[i].x * s * .24f, cy + corner[i].y * s * .24f};
-        core[i] = {cx + corner[i].x * s * .12f, cy + corner[i].y * s * .12f};
-        const float far = i % 2 ? .40f : .47f;
-        g.line(cx + ray[i].x * s * .33f, cy + ray[i].y * s * .33f, cx + ray[i].x * s * far, cy + ray[i].y * s * far,
-               std::max(2.0f, s * .05f), Black);
-    }
-    outline(g, ring, 8, std::max(2.0f, s * .05f));
-    fill_poly(g, core, 8, Black);
-}
-
-// Panel with the top left and bottom right corners cut off.
-void panel(Gfx &g, int x, int y, int w, int h, int cut, Ink ink)
-{
-    for (int j = 0; j < h; ++j) {
-        const int left = std::max(0, cut - j), right = std::max(0, cut - (h - 1 - j));
-        g.rect(x + left, y + j, w - left - right, 1, ink);
-    }
-}
-
-void panel_frame(Gfx &g, int x, int y, int w, int h, int cut)
-{
-    panel(g, x, y, w, h, cut, Black);
-    panel(g, x + 2, y + 2, w - 4, h - 4, cut - 1, White);
-}
-
-// Section line: a solid bar, then a thin rule ending in ticks.
-void rule(Gfx &g, int y)
-{
-    g.rect(kMargin, y - 2, 44, 6, Black);
-    g.rect(kMargin + 44, y, kInner - 44, 2, Black);
-    for (int i = 0; i < 4; ++i) g.rect(kScreenW - kMargin - 3 - i * 8, y - 4, 3, 5, Black);
-}
-
-// Gauge made of separate blocks; at least one is lit above zero.
-void gauge(Gfx &g, int x, int y, int blocks, int percent)
-{
-    const int lit = percent <= 0 ? 0 : std::max(1, (percent * blocks + 50) / 100);
-    for (int i = 0; i < blocks; ++i) {
-        if (i < lit) g.rect(x + i * 9, y, 6, 14, Black);
-        else g.rect(x + i * 9, y + 12, 6, 2, Black);
-    }
-}
-
-// Capitals, including the accented letters of Italian.
-struct Upper {
-    char s[64];
-    explicit Upper(const char *from)
+    Face face(int role) const
     {
-        size_t i = 0;
-        for (; from[i] && i < sizeof(s) - 1; ++i) {
-            const uint8_t c = static_cast<uint8_t>(from[i]);
-            const bool accented = i && static_cast<uint8_t>(from[i - 1]) == 0xC3 && c >= 0xA0;
-            s[i] = static_cast<char>((c >= 'a' && c <= 'z') || accented ? c - 0x20 : c);
-        }
-        s[i] = 0;
+        const Font *const own[4] = {th.fonts.xs, th.fonts.s, th.fonts.m, th.fonts.l};
+        const int c = static_cast<int>(th.companion);
+        const Font *ja = kJapanese[c][role], *zh = kChinese[c][role];
+        // Shared characters differ slightly between Japanese and Chinese.
+        return {{own[role], chinese ? zh : ja, chinese ? ja : zh, kArabic[c][role]}};
     }
+
+    // Largest size up to `role` at which both labels fit, so that they match.
+    int common(Text a, Text b, int role, int room) const
+    {
+        for (; role > XS; --role) {
+            int widest = 0;
+            for (Text key : {a, b}) {
+                char caps[96];
+                const char *s = la[key];
+                if (th.caps) { lang_upper(caps, sizeof(caps), s); s = caps; }
+                widest = std::max(widest, Gfx::text_width(s, face(role)));
+            }
+            if (widest <= room) break;
+        }
+        return role;
+    }
+
+    Box place(Box b) const { if (rtl) b.x = kScreenW - b.x - b.w; return b; }
+
+    // Text in at most `room` pixels: steps down in size, on the same baseline.
+    // Returns the width. x is mirrored for right-to-left languages.
+    int text(int x, int y, const char *s, int role, int room, Align align = Align::Left, Ink ink = Black, bool label = true) const
+    {
+        char caps[96];
+        if (th.caps && label) { lang_upper(caps, sizeof(caps), s); s = caps; }
+        const int baseline = face(role).chain[0]->baseline;
+        while (role > XS && Gfx::text_width(s, face(role)) > room) --role;
+        const Face f = face(role);
+        if (Gfx::text_width(s, f) > room) ++g_text_audit.overflow;
+        if (rtl) {
+            x = kScreenW - x;
+            align = align == Align::Left ? Align::Right : align == Align::Right ? Align::Left : align;
+        }
+        return g.text(x, y + baseline - f.chain[0]->baseline, s, f, align, ink);
+    }
+
+    int text(int x, int y, Text key, int role, int room, Align align = Align::Left, Ink ink = Black) const
+    {
+        return text(x, y, la[key], role, room, align, ink);
+    }
+
+    void frame(const Box &b, bool filled) const { th.frame(g, place(b), filled); }
+    void hair(int x, int y, int length, bool vertical = false) const
+    {
+        th.hair(g, rtl ? kScreenW - x - (vertical ? 2 : length) : x, y, length, vertical);
+    }
+    void gauge(int x, int y, int w, int percent) const { th.gauge(g, rtl ? kScreenW - x - w : x, y, w, percent, rtl); }
+    void icon(uint8_t code, int x, int y, int s) const { theme_icon(g, th, weather_sky(code), rtl ? kScreenW - x - s : x, y, s); }
 };
 
-void icon(Gfx &g, uint8_t code, float x, float y, float s)
+struct Number {
+    char s[12];
+    explicit Number(int v) { snprintf(s, sizeof(s), "%d", v); }
+};
+
+void duration(char *out, size_t size, const Language &la, int minutes)
 {
-    const Sky sky = weather_sky(code);
-    const float t = s * .06f;
-    switch (sky) {
-    case Sky::Clear: sun(g, x + s / 2, y + s / 2, s); return;
-    case Sky::Partly: sun(g, x + s * .66f, y + s * .36f, s * .72f); cloud(g, x, y + s * .20f, s * .85f); return;
-    case Sky::Cloudy: cloud(g, x, y + s * .08f, s); return;
-    case Sky::Fog:
-        cloud(g, x + s * .06f, y - s * .06f, s * .88f);
-        g.line(x + s * .12f, y + s * .78f, x + s * .88f, y + s * .78f, t, Black);
-        g.line(x + s * .24f, y + s * .92f, x + s * .76f, y + s * .92f, t, Black);
-        return;
-    default: break;
-    }
-    cloud(g, x + s * .06f, y - s * .08f, s * .88f);
-    if (sky == Sky::Storm) {
-        g.line(x + s * .55f, y + s * .64f, x + s * .42f, y + s * .80f, t, Black);
-        g.line(x + s * .42f, y + s * .80f, x + s * .58f, y + s * .80f, t, Black);
-        g.line(x + s * .58f, y + s * .80f, x + s * .46f, y + s * .96f, t, Black);
-        return;
-    }
-    for (int i = 0; i < 3; ++i) {
-        const float cx = x + s * (.28f + .22f * i);
-        if (sky == Sky::Snow) {
-            g.disc(cx, y + s * (i == 1 ? .92f : .78f), s * .05f, Black);
-        } else if (sky == Sky::Drizzle) {
-            g.line(cx, y + s * .76f, cx - s * .02f, y + s * .82f, t, Black);
-        } else {
-            g.line(cx + s * .04f, y + s * .74f, cx - s * .05f, y + s * .94f, t, Black);
-        }
-    }
+    const Number n(minutes < 60 ? minutes : minutes / 60), m(minutes % 60);
+    Marks k;
+    k.n = k.h = n.s;
+    k.m = m.s;
+    lang_expand(out, size, la[minutes < 60 ? Text::Min : minutes % 60 ? Text::HoursMin : Text::Hours], k);
 }
 
-void rain(Gfx &g, int right, int y, uint8_t percent)
+void date_text(char *out, size_t size, const Language &la, const char *pattern, int32_t date)
 {
-    char text[8];
-    if (percent == kRainUnknown) snprintf(text, sizeof(text), "--"); else snprintf(text, sizeof(text), "%u%%", percent);
-    g.text(right, y, text, kFontSmall, Align::Right);
+    const Number d(date % 100), o(date / 100 % 100);
+    Marks k;
+    k.d = d.s;
+    k.w = la.days[date_weekday(date)];
+    k.o = pattern == la.short_date ? o.s : la.months[date / 100 % 100 - 1];
+    lang_expand(out, size, pattern, k);
 }
-
-void range(char *out, size_t size, const WeatherDay &d) { snprintf(out, size, "%d° / %d°", d.tmax, d.tmin); }
 
 void clock_text(char *out, size_t size, int64_t utc_ms)
 {
@@ -182,32 +135,50 @@ void clock_text(char *out, size_t size, int64_t utc_ms)
     snprintf(out, size, "%02d:%02d", t.tm_hour, t.tm_min);
 }
 
-void header(Gfx &g, const UiState &s)
+void with_time(char *out, size_t size, const char *pattern, const char *time)
 {
-    if (s.clock_valid) {
-        char text[48];
-        const int32_t d = local_date(s.now_ms / 1000);
-        snprintf(text, sizeof(text), "%s %d %s", kDays[date_weekday(d)], static_cast<int>(d % 100),
-                 kMonths[d / 100 % 100 - 1]);
-        g.text(kMargin, 9, Upper(text).s, kFontBody);
-    }
-    if (s.battery < 0) return;
-    const int x = kScreenW - kMargin - 5 * 9 + 3;
-    gauge(g, x, 22, 5, s.battery);
-    char text[8];
-    snprintf(text, sizeof(text), "%s%d%%", s.external_power ? "+" : "", s.battery);
-    g.text(x - 10, 14, text, kFontSmall, Align::Right);
+    Marks k;
+    k.t = time;
+    lang_expand(out, size, pattern, k);
 }
 
-void tabs(Gfx &g, Page page)
+// High / low, in reading order.
+void range(char *out, size_t size, const WeatherDay &d, bool rtl)
 {
-    const char *const names[] = {"METEO", "TIMER"};
-    g.rect(0, 742, kScreenW, 2, Black);
-    for (int i = 0; i < 2; ++i) {
-        const Box b = tab_box(i);
+    snprintf(out, size, "%d° / %d°", rtl ? d.tmin : d.tmax, rtl ? d.tmax : d.tmin);
+}
+
+void percent(char *out, size_t size, uint8_t value)
+{
+    if (value == kRainUnknown) snprintf(out, size, "--"); else snprintf(out, size, "%u%%", value);
+}
+
+void header(const Pen &p, const UiState &s)
+{
+    char text[64];
+    if (s.clock_valid) {
+        date_text(text, sizeof(text), p.la, p.la.date, local_date(s.now_ms / 1000));
+        p.text(kMargin, 9, text, M, 312);
+    }
+    if (s.battery < 0) return;
+    p.gauge(kScreenW - kMargin - 42, 22, 42, s.battery);
+    snprintf(text, sizeof(text), "%s%d%%", s.external_power ? "+" : "", s.battery);
+    p.text(kScreenW - kMargin - 52, 14, text, S, 70, Align::Right);
+}
+
+void tabs(const Pen &p, Page page)
+{
+    p.g.rect(0, 742, kScreenW, 2, Black);
+    for (int i = 0; i < 3; ++i) {
+        const Box &b = kTabs[i];
         const bool on = static_cast<int>(page) == i;
-        if (on) panel(g, b.x + 6, b.y + 6, b.w - 12, b.h - 12, 14, Black);
-        g.text(b.x + b.w / 2, b.y + 9, names[i], kFontBody, Align::Center, on ? White : Black);
+        if (on) p.th.tab(p.g, p.place(b));
+        if (i < 2) {
+            p.text(b.x + b.w / 2, b.y + 9, i ? Text::Timers : Text::Weather, M, b.w - 36, Align::Center, on ? White : Black);
+        } else {
+            const Box q = p.place(b);
+            theme_gear(p.g, q.x + q.w / 2.0f, q.y + q.h / 2.0f, 13, on ? White : Black);
+        }
     }
 }
 
@@ -218,72 +189,88 @@ int find_day(const Weather &w, int32_t date)
     return -1;
 }
 
-void weather_page(Gfx &g, const UiState &s)
+void weather_page(const Pen &p, const UiState &s)
 {
     const Weather &w = *s.weather;
     const int today = w.updated && s.clock_valid ? find_day(w, local_date(s.now_ms / 1000)) : -1;
     if (today < 0) {
-        g.text(kScreenW / 2, 300, "METEO OFFLINE", kFontTitle, Align::Center);
-        g.text(kScreenW / 2, 366, "Controlla il Wi-Fi, poi premi OK", kFontBody, Align::Center);
+        p.text(kScreenW / 2, 300, Text::Offline, L, kInner, Align::Center);
+        // Hints stay in small letters, for easier reading.
+        p.text(kScreenW / 2, 366, p.la[Text::OfflineHint], M, kInner, Align::Center, Black, false);
         return;
     }
-    char text[48], hour[8];
-    icon(g, w.now_code, 28, 62, 124);
+    char text[64], hour[24], stamp[48];
+    p.icon(w.now_code, 28, 62, 124);
     snprintf(text, sizeof(text), "%d°", w.now_temp);
-    g.text(kScreenW - kMargin, 40, text, kFontHuge, Align::Right);
-    g.text(kMargin, 190, Upper(weather_text(w.now_code)).s, kFontBody);
+    const Face huge = {{p.th.fonts.huge}};
+    if (Gfx::text_width(text, huge) > 300) ++g_text_audit.overflow;
+    p.g.text(p.rtl ? kMargin : kScreenW - kMargin, 40, text, huge, p.rtl ? Align::Left : Align::Right);
 
     clock_text(hour, sizeof(hour), w.updated * 1000);
     const int32_t updated_on = local_date(w.updated);
-    if (updated_on == w.days[today].date) snprintf(text, sizeof(text), "AGG %s", hour);
-    else snprintf(text, sizeof(text), "AGG %d/%d %s", static_cast<int>(updated_on % 100), static_cast<int>(updated_on / 100 % 100), hour);
-    if (s.update_failed) {
-        const int tw = Gfx::text_width("NON AGGIORNATO", kFontSmall);
-        panel(g, kScreenW - kMargin - tw - 20, 171, tw + 20, 30, 8, Black);
-        g.text(kScreenW - kMargin - 10, 172, "NON AGGIORNATO", kFontSmall, Align::Right, White);
-        g.text(kScreenW - kMargin, 201, text, kFontSmall, Align::Right);
+    if (updated_on != w.days[today].date) {
+        char day[12];
+        date_text(day, sizeof(day), p.la, p.la.short_date, updated_on);
+        snprintf(stamp, sizeof(stamp), "%s %s", p.rtl ? hour : day, p.rtl ? day : hour);
     } else {
-        g.text(kScreenW - kMargin, 194, text, kFontSmall, Align::Right);
+        snprintf(stamp, sizeof(stamp), "%s", hour);
     }
+    with_time(text, sizeof(text), p.la[Text::Updated], stamp);
+    int used = 0;
+    if (s.update_failed) {
+        const Box alert = {kScreenW - kMargin - 206, 171, 206, 30};
+        p.frame(alert, true);
+        p.text(alert.x + alert.w / 2, alert.y + 2, Text::NotUpdated, S, alert.w - 28, Align::Center, White);
+        p.text(kScreenW - kMargin, 203, text, S, 206, Align::Right);
+        used = 206;
+    } else {
+        used = p.text(kScreenW - kMargin, 194, text, S, 230, Align::Right);
+    }
+    p.text(kMargin, 190, p.la.sky[static_cast<int>(weather_sky(w.now_code))], M, kInner - used - 14);
 
-    rule(g, 240);
+    p.th.rule(p.g, 240);
+    const int title = p.common(Text::Today, Text::Tomorrow, L, 206);
     for (int i = 0; i < 2 && today + i < w.count; ++i) {
         const WeatherDay &d = w.days[today + i];
         const int x = i ? 254 : kMargin;
-        g.text(x, 248, i ? "DOMANI" : "OGGI", kFontTitle);
-        icon(g, d.code, x, 302, 84);
-        g.text(x + 206, 304, "PIOGGIA", kFontSmall, Align::Right);
-        rain(g, x + 206, 330, d.rain);
-        if (d.rain != kRainUnknown) gauge(g, x + 206 - 10 * 9 + 3, 364, 10, d.rain);
-        range(text, sizeof(text), d);
-        g.text(x, 390, text, kFontTitle);
+        p.text(x, 248, i ? Text::Tomorrow : Text::Today, title, 206);
+        p.icon(d.code, x, 302, 84);
+        percent(text, sizeof(text), d.rain);
+        if (p.th.dial) {
+            const int cx = x + 164;
+            theme_dial(p.g, p.rtl ? kScreenW - cx : cx, 345, 36, d.rain == kRainUnknown ? 0 : d.rain);
+            p.text(cx, 334, text, S, 58, Align::Center);
+        } else {
+            p.text(x + 206, 304, Text::Rain, S, 112, Align::Right);
+            p.text(x + 206, 330, text, S, 112, Align::Right);
+            if (d.rain != kRainUnknown) p.gauge(x + 206 - 87, 364, 87, d.rain);
+        }
+        range(text, sizeof(text), d, p.rtl);
+        p.text(x, 390, text, L, 206);
     }
-    g.rect(239, 258, 2, 180, Black);
-    rule(g, 450);
+    p.hair(239, 258, 180, true);
+    p.th.rule(p.g, 450);
 
     for (int i = 0; i < 6 && today + 2 + i < w.count; ++i) {
         const WeatherDay &d = w.days[today + 2 + i];
         const int y = 455 + i * 47;
-        snprintf(text, sizeof(text), "%s %d", kDays[date_weekday(d.date)], static_cast<int>(d.date % 100));
-        g.text(kMargin, y + 5, text, kFontBody);
-        icon(g, d.code, 142, y + 3, 42);
-        range(text, sizeof(text), d);
-        g.text(338, y + 5, text, kFontBody, Align::Right);
-        rain(g, kScreenW - kMargin, y + 9, d.rain);
-        if (d.rain != kRainUnknown) gauge(g, 352, y + 17, 5, d.rain);
-        if (i) g.rect(kMargin, y, kInner, 1, Black);
+        date_text(text, sizeof(text), p.la, p.la.row, d.date);
+        p.text(kMargin, y + 5, text, M, 118);
+        p.icon(d.code, 142, y + 3, 42);
+        range(text, sizeof(text), d, p.rtl);
+        p.text(338, y + 5, text, M, 150, Align::Right);
+        percent(text, sizeof(text), d.rain);
+        p.text(kScreenW - kMargin, y + 9, text, S, 62, Align::Right);
+        if (d.rain != kRainUnknown) p.gauge(352, y + 17, 42, d.rain);
+        if (i) p.hair(kMargin, y, kInner);
     }
 }
 
-void button(Gfx &g, const Box &b, bool strong)
-{
-    if (strong) panel(g, b.x, b.y, b.w, b.h, 14, Black);
-    else panel_frame(g, b.x, b.y, b.w, b.h, 14);
-}
+const char *preset_name(const Pen &p, int i) { return *kPresets[i].name ? kPresets[i].name : p.la.presets[i]; }
 
-void timers_page(Gfx &g, const UiState &s)
+void timers_page(const Pen &p, const UiState &s)
 {
-    char text[48], hour[8];
+    char text[64], hour[8];
     bool any = false;
     for (int i = 0; i < kMaxTimers; ++i) {
         const Timer &t = s.timers->items[i];
@@ -292,80 +279,123 @@ void timers_page(Gfx &g, const UiState &s)
         const int y = kRowY + i * kRowH;
         const bool expired = t.state == TimerState::Expired;
         const Ink ink = expired ? White : Black;
-        if (expired) panel(g, kMargin - 8, y + 2, kInner + 16, kRowH - 4, 12, Black);
-        else if (i) g.rect(kMargin, y, kInner, 1, Black);
-        g.text(kMargin, y + 7, Upper(t.name).s, kFontBody, Align::Left, ink);
+        if (expired) p.frame({kMargin - 10, y + 2, kInner + 20, kRowH - 4}, true);
+        else if (i) p.hair(kMargin, y, kInner);
+        if (t.preset == kCustomTimer) duration(text, sizeof(text), p.la, t.minutes);
+        const int name = p.text(kMargin + (expired ? 6 : 0), y + 7, t.preset == kCustomTimer ? text : preset_name(p, t.preset), M, 132, Align::Left, ink);
         clock_text(hour, sizeof(hour), t.end_ms);
         if (expired) {
-            snprintf(text, sizeof(text), s.clock_valid ? "SCADUTO %s" : "SCADUTO", hour);
-            g.text(396, y + 7, text, kFontBody, Align::Right, ink);
+            with_time(text, sizeof(text), p.la[Text::Done], s.clock_valid ? hour : "");
+            p.text(396, y + 7, text, M, 360 - name, Align::Right, ink);
         } else {
             if (s.clock_valid) {
-                snprintf(text, sizeof(text), "FINE %s", hour);
-                g.text(158, y + 12, text, kFontSmall, Align::Left, ink);
+                with_time(text, sizeof(text), p.la[Text::Ends], hour);
+                p.text(158, y + 12, text, S, 118);
             }
-            ui_duration(text, sizeof(text), timer_minutes_left(t, s.now_ms));
-            g.text(396, y + 7, text, kFontBody, Align::Right, ink);
+            duration(text, sizeof(text), p.la, timer_minutes_left(t, s.now_ms));
+            p.text(396, y + 7, text, M, 114, Align::Right, ink, false);
         }
-        const float cx = kScreenW - kMargin - 24, cy = y + kRowH / 2.0f;
-        g.line(cx - 9, cy - 9, cx + 9, cy + 9, 4, ink);
-        g.line(cx - 9, cy + 9, cx + 9, cy - 9, 4, ink);
+        const float cx = p.rtl ? kMargin + 24 : kScreenW - kMargin - 24, cy = y + kRowH / 2.0f;
+        p.g.line(cx - 9, cy - 9, cx + 9, cy + 9, 4, ink);
+        p.g.line(cx - 9, cy + 9, cx + 9, cy - 9, 4, ink);
     }
-    if (!any) g.text(kScreenW / 2, 190, "NESSUN TIMER", kFontTitle, Align::Center);
-    rule(g, 375);
+    if (!any) p.text(kScreenW / 2, 190, Text::NoTimers, L, kInner, Align::Center);
+    p.th.rule(p.g, 375);
 
     for (int i = 0; i < 6; ++i) {
         const Box b = preset_box(i);
-        button(g, b, false);
-        g.text(b.x + b.w / 2, b.y + 1, Upper(kPresets[i].name).s, kFontBody, Align::Center);
-        ui_duration(text, sizeof(text), kPresets[i].minutes);
-        g.text(b.x + b.w / 2, b.y + 34, text, kFontSmall, Align::Center);
+        p.frame(b, false);
+        p.text(b.x + b.w / 2, b.y + (p.rtl ? -2 : 3), preset_name(p, i), M, b.w - 16, Align::Center);
+        duration(text, sizeof(text), p.la, kPresets[i].minutes);
+        p.text(b.x + b.w / 2, b.y + (p.rtl ? 32 : 34), text, S, b.w - 34, Align::Center, Black, false);
     }
-    ui_duration(text, sizeof(text), s.draft_minutes);
-    g.text(kMargin, 540, text, kFontTitle);
-    if (s.draft_minutes) g.text(kReset.x + kReset.w, kReset.y + 9, "AZZERA", kFontBody, Align::Right);
+    duration(text, sizeof(text), p.la, s.draft_minutes);
+    p.text(kMargin, 540, text, L, 290, Align::Left, Black, false);
+    if (s.draft_minutes) p.text(kReset.x + kReset.w, kReset.y + 9, Text::Reset, M, kReset.w, Align::Right);
     for (int i = 0; i < 4; ++i) {
         const Box b = adder_box(i);
-        button(g, b, false);
+        p.frame(b, false);
         snprintf(text, sizeof(text), "+%d", kAdders[i]);
-        g.text(b.x + b.w / 2, b.y + 11, text, kFontBody, Align::Center);
+        p.text(b.x + b.w / 2, b.y + 11, text, M, b.w - 20, Align::Center);
     }
     const bool ready = s.draft_minutes > 0 || s.ringing;
-    button(g, kStart, ready);
-    g.text(kScreenW / 2, kStart.y + 13, s.ringing ? "FERMA SUONO" : "AVVIA", kFontBody, Align::Center, ready ? White : Black);
+    p.frame(kStart, ready);
+    p.text(kScreenW / 2, kStart.y + 13, s.ringing ? Text::Stop : Text::Start, M, kInner - 60, Align::Center, ready ? White : Black);
+}
+
+void settings_page(Gfx &g, const Pen &p, const UiState &s)
+{
+    p.text(kMargin, 45, Text::Theme, M, kInner);
+    for (int i = 0; i <= kThemeCount; ++i) {
+        const Box b = theme_box(i);
+        const bool is_switch = i == kThemeCount;
+        // Each theme is shown in its own font and frame.
+        const Pen q(g, {is_switch ? s.prefs.theme : static_cast<uint8_t>(i), s.prefs.language, 0});
+        const bool on = i == s.prefs.theme;
+        q.frame(b, on);
+        if (!is_switch) {
+            q.text(b.x + b.w / 2, b.y + 4, p.la.themes[i], M, b.w - 36, Align::Center, on ? White : Black);
+            continue;
+        }
+        // A half-filled disc, and the mode a tap switches to.
+        const int cx = p.rtl ? kScreenW - (b.x + 34) : b.x + 34, cy = b.y + b.h / 2;
+        g.disc(cx, cy, 10, Black);
+        for (int dy = -8; dy <= 8; ++dy) for (int dx = 1; dx <= 8; ++dx) if (dx * dx + dy * dy <= 64) g.pixel(cx + dx, cy + dy, White);
+        q.text(b.x + b.w / 2 + 16, b.y + 4, s.prefs.dark ? Text::Light : Text::Dark, M, b.w - 90, Align::Center);
+    }
+    p.text(kMargin, 280, Text::Language, M, kInner);
+    for (int i = 0; i < kLanguageCount; ++i) {
+        const Box b = language_box(i);
+        const Pen q(g, {s.prefs.theme, static_cast<uint8_t>(i), 0});
+        const bool on = i == s.prefs.language;
+        p.frame(b, on);
+        q.text(q.rtl != p.rtl ? kScreenW - (b.x + b.w / 2) : b.x + b.w / 2, b.y + 8, kLanguages[i].name, M, b.w - 36,
+               Align::Center, on ? White : Black, false);
+    }
 }
 
 }  // namespace
 
-void ui_duration(char *out, size_t size, int minutes)
-{
-    if (minutes < 60) snprintf(out, size, "%d min", minutes);
-    else if (minutes % 60) snprintf(out, size, "%dh %dm", minutes / 60, minutes % 60);
-    else snprintf(out, size, "%d h", minutes / 60);
-}
+Prefs prefs_default() { return {kDefaultTheme, language_index(kDefaultLanguage), kInvertColors}; }
+
+bool prefs_valid(const Prefs &p) { return p.theme < kThemeCount && p.language < kLanguageCount && p.dark <= 1; }
 
 void ui_draw(Gfx &g, const UiState &s)
 {
+    const Pen p(g, s.prefs);
     g.clear();
-    header(g, s);
-    if (s.page == Page::Weather) weather_page(g, s); else timers_page(g, s);
-    tabs(g, s.page);
+    header(p, s);
+    switch (s.page) {
+    case Page::Weather: weather_page(p, s); break;
+    case Page::Timers: timers_page(p, s); break;
+    case Page::Settings: settings_page(g, p, s); break;
+    }
+    tabs(p, s.page);
 }
 
-void ui_draw_low_battery(Gfx &g)
+void ui_draw_low_battery(Gfx &g, const Prefs &prefs)
 {
+    const Pen p(g, prefs);
     g.clear();
-    panel_frame(g, 145, 290, 190, 100, 20);
+    p.frame({145, 290, 190, 100}, false);
     g.rect(172, 312, 16, 56, Black);
     for (int i = 1; i < 6; ++i) g.rect(172 + i * 24, 364, 16, 4, Black);
-    g.text(kScreenW / 2, 420, "BATTERIA SCARICA", kFontTitle, Align::Center);
-    g.text(kScreenW / 2, 490, "Collega il cavo e premi un tasto", kFontBody, Align::Center);
+    p.text(kScreenW / 2, 420, Text::Low, L, kInner, Align::Center);
+    p.text(kScreenW / 2, 490, p.la[Text::LowHint], M, kInner + 20, Align::Center, Black, false);
 }
 
 UiHit ui_hit(const UiState &s, int x, int y)
 {
-    if (inside(tab_box(0), x, y)) return {UiAction::ShowWeather, 0};
-    if (inside(tab_box(1), x, y)) return {UiAction::ShowTimers, 0};
+    if (kLanguages[s.prefs.language].rtl) x = kScreenW - 1 - x;
+    if (inside(kTabs[0], x, y)) return {UiAction::ShowWeather, 0};
+    if (inside(kTabs[1], x, y)) return {UiAction::ShowTimers, 0};
+    if (inside(kTabs[2], x, y)) return {UiAction::ShowSettings, 0};
+    if (s.page == Page::Settings) {
+        for (int i = 0; i < kThemeCount; ++i) if (inside(theme_box(i), x, y)) return {UiAction::SetTheme, i};
+        if (inside(theme_box(kThemeCount), x, y)) return {UiAction::ToggleDark, 0};
+        for (int i = 0; i < kLanguageCount; ++i) if (inside(language_box(i), x, y)) return {UiAction::SetLanguage, i};
+        return {UiAction::None, 0};
+    }
     if (s.page != Page::Timers) return {UiAction::None, 0};
     for (int i = 0; i < kMaxTimers; ++i)
         if (s.timers->items[i].state != TimerState::Empty && inside(cancel_box(i), x, y)) return {UiAction::CancelTimer, i};

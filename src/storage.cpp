@@ -24,14 +24,28 @@ void storage_init()
 void storage_load_timers(TimerList &list)
 {
     size_t size = sizeof(list);
-    if (nvs_get_blob(s_nvs, "timers", &list, &size) != ESP_OK || size != sizeof(list)) list = TimerList{};
+    if (nvs_get_blob(s_nvs, "timers2", &list, &size) != ESP_OK || size != sizeof(list)) list = TimerList{};
     timers_sanitize(list);
 }
 
 void storage_save_timers(const TimerList &list)
 {
-    if (nvs_set_blob(s_nvs, "timers", &list, sizeof(list)) != ESP_OK || nvs_commit(s_nvs) != ESP_OK)
+    if (nvs_set_blob(s_nvs, "timers2", &list, sizeof(list)) != ESP_OK || nvs_commit(s_nvs) != ESP_OK)
         ESP_LOGE("storage", "Timers not saved");
+}
+
+Prefs storage_load_prefs()
+{
+    Prefs p;
+    size_t size = sizeof(p);
+    if (nvs_get_blob(s_nvs, "prefs", &p, &size) != ESP_OK || size != sizeof(p) || !prefs_valid(p)) return prefs_default();
+    return p;
+}
+
+void storage_save_prefs(const Prefs &p)
+{
+    if (nvs_set_blob(s_nvs, "prefs", &p, sizeof(p)) != ESP_OK || nvs_commit(s_nvs) != ESP_OK)
+        ESP_LOGE("storage", "Settings not saved");
 }
 
 bool storage_clock_synced()

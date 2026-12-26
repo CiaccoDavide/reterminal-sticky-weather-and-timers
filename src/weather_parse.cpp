@@ -61,35 +61,20 @@ bool weather_parse(const char *json, int64_t now, Weather &out)
 
 Sky weather_sky(uint8_t c)
 {
-    if (c <= 1) return Sky::Clear;
-    if (c == 2) return Sky::Partly;
-    if (c == 3) return Sky::Cloudy;
-    if (c == 45 || c == 48) return Sky::Fog;
-    if (c >= 51 && c <= 57) return Sky::Drizzle;
-    if ((c >= 71 && c <= 77) || c == 85 || c == 86) return Sky::Snow;
-    if (c >= 95) return Sky::Storm;
-    if (c >= 61 && c <= 82) return Sky::Rain;
-    return Sky::Cloudy;
-}
-
-const char *weather_text(uint8_t c)
-{
     switch (c) {
-    case 0: return "Sereno";
-    case 1: return "Quasi sereno";
-    case 2: return "Poco nuvoloso";
-    case 3: return "Coperto";
-    case 45: case 48: return "Nebbia";
-    case 56: case 57: case 66: case 67: return "Pioggia gelata";
-    case 65: case 82: return "Pioggia forte";
-    case 80: case 81: return "Rovesci";
-    case 96: case 99: return "Grandine";
+    case 0: return Sky::Clear;
+    case 1: return Sky::MostlyClear;
+    case 2: return Sky::Partly;
+    case 45: case 48: return Sky::Fog;
+    case 56: case 57: case 66: case 67: return Sky::Freezing;
+    case 65: case 82: return Sky::HeavyRain;
+    case 80: case 81: return Sky::Showers;
+    case 85: case 86: return Sky::Snow;
+    case 96: case 99: return Sky::Hail;
     }
-    switch (weather_sky(c)) {
-    case Sky::Drizzle: return "Pioviggine";
-    case Sky::Rain: return "Pioggia";
-    case Sky::Snow: return "Neve";
-    case Sky::Storm: return "Temporale";
-    default: return "Nuvoloso";
-    }
+    if (c >= 51 && c <= 55) return Sky::Drizzle;
+    if (c >= 61 && c <= 63) return Sky::Rain;
+    if (c >= 71 && c <= 77) return Sky::Snow;
+    if (c >= 95) return Sky::Storm;
+    return Sky::Overcast;
 }

@@ -4,3 +4,5 @@ include/secrets.h
 sdkconfig.sticky*
 preview/
 .DS_Store
+.fonts-cache/
+__pycache__/

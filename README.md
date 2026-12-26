@@ -1,8 +1,8 @@
 # reTerminal Sticky: Weather and Timers
 
-Low-power firmware for the [Seeed Studio reTerminal Sticky](https://www.seeedstudio.com/reTerminal-Sticky-p-6861.html), an ESP32-S3 device with a 3.97" touch e-paper display. It does two things: shows the weather forecast and runs several timers at once. It needs only Wi-Fi: no account, API key, home server or companion app.
+Low-power firmware for the [Seeed Studio reTerminal Sticky](https://www.seeedstudio.com/reTerminal-Sticky-p-6861.html), an ESP32-S3 device with a 3.97" touch e-paper display. It does two things: shows the weather forecast and runs several timers at once, in seven themes and 13 languages. It needs only Wi-Fi: no account, API key, home server or companion app.
 
-![Weather and timer pages on a reTerminal Sticky](docs/images/device-mockup.jpg)
+![Three themes on a reTerminal Sticky: futuristic, vintage and orbit](docs/images/device-mockup.jpg)
 
 <sub>Mockup: screens rendered by the firmware's own drawing code, placed on a photo of the device. Photo from <a href="https://github.com/sira-fiinikkusu/reterminal-sticky-voice-companion">reterminal-sticky-voice-companion</a> (MIT).</sub>
 
@@ -10,7 +10,9 @@ Low-power firmware for the [Seeed Studio reTerminal Sticky](https://www.seeedstu
 
 - [Features](#features)
 - [Project status](#project-status)
-- [Screens](#screens)
+- [Themes](#themes)
+- [Languages](#languages)
+- [Other screens](#other-screens)
 - [Getting started](#getting-started)
 - [Controls](#controls)
 - [Configuration](#configuration)
@@ -19,7 +21,7 @@ Low-power firmware for the [Seeed Studio reTerminal Sticky](https://www.seeedstu
 - [Development](#development)
 - [Troubleshooting](#troubleshooting)
 - [Restoring the stock firmware](#restoring-the-stock-firmware)
-- [Credits and licences](#credits-and-licences)
+- [Licence and credits](#licence-and-credits)
 
 ## Features
 
@@ -40,9 +42,12 @@ Low-power firmware for the [Seeed Studio reTerminal Sticky](https://www.seeedstu
 
 **Interface**
 
-- Portrait layout designed for 1-bit e-paper, in white on black or black on white
+- Seven themes, each with its own fonts, frames, dividers, gauges and weather icons
+- 13 languages, including a mirrored right-to-left layout for Arabic
+- Light and dark versions of every theme
+- Theme, language and light/dark are chosen on the device and remembered
 - Touch and physical buttons
-- Italian text, 24-hour clock, degrees Celsius
+- 24-hour clock and degrees Celsius in every language
 
 ## Project status
 
@@ -52,20 +57,40 @@ Early release. Checked so far, on one unit with the SSD1677 display controller:
 |---|---|
 | Flashing, boot, Wi-Fi, forecast download, clock sync | Working on the device |
 | Display refresh, battery gauge, entering deep sleep | Working on the device |
-| Timer logic, daylight saving, forecast parsing, layout, touch areas | Covered by automated tests |
+| Timer logic, daylight saving, forecast parsing, touch areas | Covered by automated tests |
+| Every page in every theme and language: no missing characters, no cut text | Covered by automated tests |
+| Translations | Written by an AI assistant, not yet reviewed by native speakers |
 | Touch accuracy, alarm sound, light sleep during timers | Implemented, not yet verified on the device |
 | SSD2677 display controller | Supported by the driver, not tested |
 | Battery life | Not yet measured, so no figure is claimed |
 
-## Screens
+## Themes
 
-| Weather | Timers | Weather, light | Timers, light |
+Every theme comes in light and dark. Buttons stay in the same place in all of them.
+
+| Modern | Fun |
+|:---:|:---:|
+| ![Modern theme](docs/images/theme-modern.png) | ![Fun theme](docs/images/theme-fun.png) |
+| **Serious** | **Futuristic** (default) |
+| ![Serious theme](docs/images/theme-serious.png) | ![Futuristic theme](docs/images/theme-futuristic.png) |
+| **Ancient** | **Vintage** |
+| ![Ancient theme](docs/images/theme-ancient.png) | ![Vintage theme](docs/images/theme-vintage.png) |
+| **Orbit** | |
+| ![Orbit theme](docs/images/theme-orbit.png) | |
+
+## Languages
+
+English (default), Italian, Spanish, French, German, Dutch, Portuguese, Brazilian Portuguese, Russian, Ukrainian, Japanese, Simplified Chinese and Arabic (Modern Standard).
+
+![The twelve other languages in several themes](docs/images/languages.png)
+
+Where a theme's font lacks a script, a matching companion font is used. The translations have not been reviewed by native speakers yet, so corrections are very welcome: every text is in [`tools/languages.py`](tools/languages.py).
+
+## Other screens
+
+| Settings | Update failed | Alarm ringing | Low battery |
 |:---:|:---:|:---:|:---:|
-| ![Weather, dark](docs/images/weather-dark.png) | ![Timers, dark](docs/images/timers-dark.png) | ![Weather, light](docs/images/weather-light.png) | ![Timers, light](docs/images/timers-light.png) |
-
-| Update failed | Alarm ringing | Low battery |
-|:---:|:---:|:---:|
-| <img src="docs/images/weather-stale.png" width="240" alt="Old forecast marked as not updated"> | <img src="docs/images/timer-ringing.png" width="240" alt="Timer page while the alarm rings"> | <img src="docs/images/low-battery.png" width="240" alt="Low battery message"> |
+| <img src="docs/images/settings.png" width="240" alt="Settings page with themes and languages"> | <img src="docs/images/weather-stale.png" width="240" alt="Old forecast marked as not updated"> | <img src="docs/images/timer-ringing.png" width="240" alt="Timer page while the alarm rings"> | <img src="docs/images/low-battery.png" width="240" alt="Low battery message"> |
 
 All screens use sample data and are generated by the test suite.
 
@@ -109,13 +134,14 @@ The device restarts, downloads the forecast and shows it. The first build takes 
 
 ## Controls
 
-| Input | Weather page | Timer page |
-|---|---|---|
-| **UP** | - | Go to weather |
-| **DOWN** | Go to timers | - |
-| **OK** | Update now | Start the duration being set |
-| **Touch** | Switch page | Presets, duration, cancel, switch page |
+| Input | Weather page | Timer page | Settings page |
+|---|---|---|---|
+| **UP** | - | Go to weather | Go to weather |
+| **DOWN** | Go to timers | - | Go to timers |
+| **OK** | Update now | Start the duration being set | Go to weather |
+| **Touch** | Switch page | Presets, duration, cancel, switch page | Theme, language, light/dark, switch page |
 
+- The gear at the bottom opens the settings. A tap applies at once and is saved.
 - When the device is asleep, press a button to wake it. Touch is off during sleep.
 - It goes back to sleep 30 seconds after the last input.
 - While an alarm rings, any button or touch only stops the sound.
@@ -123,7 +149,7 @@ The device restarts, downloads the forecast and shows it. The first build takes 
 
 ## Configuration
 
-Settings are read at build time, so rebuild and flash after changing them.
+Theme, language and light/dark can be changed on the device. Everything else is read at build time, so rebuild and flash after changing it.
 
 **`include/secrets.h`** (private)
 
@@ -136,7 +162,7 @@ Settings are read at build time, so rebuild and flash after changing them.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `kPresets` | Tè 4, Uova 8, Pasta 10, Riso 15, Forno 30, Bucato 60 | Preset names and minutes (exactly six) |
+| `kPresets` | Tea 4, Eggs 8, Pasta 10, Rice 15, Oven 30, Laundry 60 | Preset names and minutes (exactly six). An empty name uses the translated one |
 | `kAlarmSeconds` | 120 | How long an alarm sounds |
 | `kAlarmToneAHz`, `kAlarmToneBHz` | 2400, 3200 | The two alarm tones |
 | `kWeatherSlots` | 00:05, 06, 09, 12, 15, 18, 21 | Update times, in minutes after midnight |
@@ -144,7 +170,9 @@ Settings are read at build time, so rebuild and flash after changing them.
 | `kWifiTimeoutMs` | 10000 | Longest wait for a connection |
 | `kIdleMs` | 30000 | Time awake after the last input |
 | `kLowBatteryPercent` | 5 | Level at which automatic updates stop |
-| `kInvertColors` | `true` | White on black |
+| `kDefaultTheme` | 3 (futuristic) | Theme until one is chosen on the device |
+| `kDefaultLanguage` | `"en"` | Language until one is chosen on the device |
+| `kInvertColors` | `true` | Dark until light or dark is chosen on the device |
 | `kFlipScreen` | `false` | Turn picture and touch by 180° |
 
 If you live outside Central Europe, set `kTimezone` as well as the coordinates.
@@ -180,7 +208,7 @@ flowchart LR
     wake([Button, schedule<br>or reset]) --> main[main.cpp]
     main --> net[net<br>Wi-Fi, HTTPS, NTP] --> weather[weather_parse]
     main --> timers[timers]
-    main --> ui[ui + gfx<br>1-bit framebuffer]
+    main --> ui[ui + themes + lang<br>1-bit framebuffer]
     weather --> ui
     timers --> ui
     ui --> display[display<br>e-paper driver]
@@ -190,12 +218,13 @@ flowchart LR
 | Path | Contents |
 |---|---|
 | `src/main.cpp` | Wake-up handling, interaction and choice of sleep mode |
-| `src/timers`, `clock_logic`, `weather_parse`, `gfx`, `ui` | Hardware-independent code, tested on the computer |
+| `src/timers`, `clock_logic`, `weather_parse`, `gfx`, `ui`, `themes`, `lang` | Hardware-independent code, tested on the computer |
+| `src/fonts/`, `src/lang_data.cpp`, `src/lang_keys.h` | Generated by `tools/make_fonts.py` |
 | `src/board`, `display`, `input`, `buzzer`, `clock`, `net`, `storage` | Hardware, network and flash |
 | `components/` | Seeed Studio drivers for display, touch, clock and fuel gauge |
 | `include/` | Configuration |
 | `test/` | Automated tests and screen rendering |
-| `tools/` | Font and documentation image generators |
+| `tools/` | Texts of all languages, font and documentation image generators |
 
 Weather comes from [Open-Meteo](https://open-meteo.com/) over HTTPS. The only outside services contacted are Open-Meteo, which receives your configured coordinates, and `pool.ntp.org` for the time.
 
@@ -210,21 +239,29 @@ pio test -e native
 
 The tests also write every screen to `preview/` as PGM images, so you can check layout changes without a device.
 
-Regenerate fonts or documentation images (Python with Pillow required):
+Regenerate fonts and texts, or the documentation images:
 
 ```bash
-python3 tools/make_fonts.py
+pip install pillow arabic-reshaper python-bidi
+python3 tools/make_fonts.py      # downloads the source fonts the first time
 python3 tools/make_images.py     # after running the tests
 ```
+
+**Change or add a language:** edit `tools/languages.py` and run `make_fonts.py`. It includes the characters the texts need and joins Arabic letters. The settings page has room for one more language. A new script also needs a font in `COMPANIONS`.
+
+**Add a theme:** choose its fonts in `THEMES` in `make_fonts.py`, add its drawing functions and a record in `src/themes.cpp`, raise `kThemeCount`, and add its name to each language. The settings page has room for seven themes, so an eighth needs a layout change.
+
+The tests then check every theme and language for missing characters and text that doesn't fit.
 
 ## Troubleshooting
 
 | Problem | What to check |
 |---|---|
 | No serial port | Use a data cable, not a charge-only one |
-| "METEO OFFLINE" | Check `secrets.h` and that the network is 2.4 GHz, then press OK |
-| "NON AGGIORNATO" | The last update failed. Press OK to retry, or wait for the next one |
+| "Weather offline" | Check `secrets.h` and that the network is 2.4 GHz, then press OK |
+| "Not updated" | The last update failed. Press OK to retry, or wait for the next one |
 | Picture upside down | Set `kFlipScreen` to `true` |
+| Unreadable language | Tap the gear at the bottom, then a language. In Arabic the gear is on the left |
 | Wrong end times | Set `kTimezone` for your location |
 | Traces of old images | Normal on e-paper after quick refreshes. The next full refresh clears them |
 
@@ -234,12 +271,14 @@ For anything else, the serial monitor (115200 baud) logs each wake-up, update an
 
 Use Seeed's [web flasher](https://www.seeedstudio.com/sticky/playground/official-firmware/) in desktop Chrome or Edge.
 
-## Credits and licences
+## Licence and credits
+
+The project is released under the [MIT License](LICENSE). It includes work by others under their own licences:
 
 - Hardware drivers and parts of the board code: [Seeed Studio](https://github.com/Seeed-Projects/OSHW-reTerminal-Sticky), MIT
 - PlatformIO board definition: [reTerminal_Sticky_Bunny](https://github.com/limengdu/reTerminal_Sticky_Bunny) by limengdu, MIT
 - Device photo: [reterminal-sticky-voice-companion](https://github.com/sira-fiinikkusu/reterminal-sticky-voice-companion), MIT
-- Font: [Chakra Petch](https://fonts.google.com/specimen/Chakra+Petch), SIL Open Font License 1.1
+- Fonts: 19 families from [Google Fonts](https://fonts.google.com/), SIL Open Font License 1.1
 - Weather data: [Open-Meteo](https://open-meteo.com/), CC BY 4.0
 
 Full notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). This is an independent project, not affiliated with or endorsed by Seeed Studio.

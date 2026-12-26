@@ -22,21 +22,21 @@ static void test_timers_sort_and_expire_together()
 {
     TimerList l = {};
     TEST_ASSERT_EQUAL(-1, timers_next_end(l));
-    timers_add(l, "c", 3000); timers_add(l, "a", 1000); timers_add(l, "b", 1000);
+    timers_add(l, kCustomTimer, 5, 3000); timers_add(l, kCustomTimer, 5, 1000); timers_add(l, kCustomTimer, 5, 1000);
     TEST_ASSERT_EQUAL(1000, timers_next_end(l));
     TEST_ASSERT_EQUAL(0, timers_expire(l, 999));
     TEST_ASSERT_EQUAL(2, timers_expire(l, 1000));
     TEST_ASSERT_EQUAL(0, timers_expire(l, 1000));      // rings once
     TEST_ASSERT_EQUAL(1, timers_running(l));
-    TEST_ASSERT_EQUAL_STRING("c", l.items[0].name);
+    TEST_ASSERT_EQUAL(3000, l.items[0].end_ms);
 }
 static void test_timers_full_list()
 {
     TimerList l = {};
-    for (int i = 0; i < kMaxTimers; ++i) TEST_ASSERT_TRUE(timers_add(l, "t", 1000 * (i + 1)));
-    TEST_ASSERT_FALSE(timers_add(l, "x", 1));
+    for (int i = 0; i < kMaxTimers; ++i) TEST_ASSERT_TRUE(timers_add(l, kCustomTimer, 5, 1000 * (i + 1)));
+    TEST_ASSERT_FALSE(timers_add(l, kCustomTimer, 5, 1));
     timers_expire(l, 2000);
-    TEST_ASSERT_TRUE(timers_add(l, "x", 9000));        // replaces the oldest expired
+    TEST_ASSERT_TRUE(timers_add(l, kCustomTimer, 5, 9000));        // replaces the oldest expired
     int expired_end = 0;
     for (auto &t : l.items) if (t.state == TimerState::Expired) expired_end = t.end_ms;
     TEST_ASSERT_EQUAL(2000, expired_end);
@@ -44,7 +44,7 @@ static void test_timers_full_list()
 static void test_timers_cancel_shift_purge()
 {
     TimerList l = {};
-    timers_add(l, "a", 1000); timers_add(l, "b", 2000);
+    timers_add(l, kCustomTimer, 5, 1000); timers_add(l, kCustomTimer, 5, 2000);
     timers_remove(l, 0); timers_remove(l, 99);
     TEST_ASSERT_EQUAL(2000, timers_next_end(l));
     timers_shift(l, 500);
@@ -56,7 +56,7 @@ static void test_timers_cancel_shift_purge()
 }
 static void test_minutes_left()
 {
-    Timer t = {600000, TimerState::Running, ""};
+    Timer t = {600000, TimerState::Running, kCustomTimer, 10};
     TEST_ASSERT_EQUAL(10, timer_minutes_left(t, 0));
     TEST_ASSERT_EQUAL(10, timer_minutes_left(t, 1));
     TEST_ASSERT_EQUAL(1, timer_minutes_left(t, 599999));
@@ -65,15 +65,16 @@ static void test_minutes_left()
 static void test_timers_reload_and_corruption()
 {
     TimerList l = {};
-    timers_add(l, "Tè", 5000);
+    timers_add(l, kCustomTimer, 5, 5000);
     TimerList copy; memcpy(&copy, &l, sizeof(l));      // what flash storage does
     timers_sanitize(copy);
     TEST_ASSERT_EQUAL(1, timers_expire(copy, 9000));   // ended while the device was off
     memset(&copy, 0xFF, sizeof(copy));
     timers_sanitize(copy);
     TEST_ASSERT_EQUAL(0, timers_running(copy));
-    timers_add(l, "1234567890123è", 1);                // cut must not split the è
-    for (auto &t : l.items) if (t.end_ms == 1) TEST_ASSERT_EQUAL_STRING("1234567890123", t.name);
+    l.items[0].preset = 77;
+    timers_sanitize(l);
+    TEST_ASSERT_EQUAL(kCustomTimer, l.items[0].preset);
 }
 
 // --- clock ---
@@ -141,88 +142,170 @@ static void save(const Gfx &g, const char *name)
     for (int y = 0; y < kScreenH; ++y) for (int x = 0; x < kScreenW; ++x) fputc(g.is_black(x, y) ? 25 : 232, f);
     fclose(f);
 }
-static void test_screens()
-{
-    Gfx g(frame, false);
-    Weather w = {};
-    const int64_t now = utc_from_civil(2026, 12, 25, 13, 5, 0);
-    weather_parse(kReply, now, w);
-    TimerList l = {}, none = {};
-    UiState s = {Page::Weather, now * 1000, true, false, false, 0, 82, false, &w, &none};
-    ui_draw(g, s); save(g, "meteo");
-    s.update_failed = true; s.battery = 100; s.external_power = true; s.now_ms += 86400000; w.now_temp = -12; w.now_code = 66;
-    ui_draw(g, s); save(g, "meteo_vecchio");
-    Weather empty = {}; s.weather = &empty; ui_draw(g, s); save(g, "meteo_assente");
-    s = {Page::Timers, now * 1000, true, false, false, 0, 82, false, &w, &none};
-    ui_draw(g, s); save(g, "timer_vuoto");
-    timers_add(l, "Pasta", (now - 60) * 1000); timers_expire(l, now * 1000);
-    timers_add(l, "Bucato", (now + 3600) * 1000); timers_add(l, "Tè", (now + 200) * 1000);
-    timers_add(l, "1h 25m", (now + 5100) * 1000); timers_add(l, "23h 59m", (now + 86340) * 1000);
-    timers_add(l, "Forno", (now + 1700) * 1000);
-    s.timers = &l; s.draft_minutes = 85; s.battery = 7;
-    ui_draw(g, s); save(g, "timer_pieno");
-    s.ringing = true; s.draft_minutes = 0; ui_draw(g, s); save(g, "timer_suona");
-    ui_draw_low_battery(g); save(g, "batteria");
-}
-static void test_inverted_is_exact_negative()
-{
-    static uint8_t other[kFrameBytes];
-    Weather w = {};
-    const int64_t now = utc_from_civil(2026, 12, 25, 13, 5, 0);
-    weather_parse(kReply, now, w);
-    TimerList l = {};
-    timers_add(l, "Pasta", (now - 60) * 1000); timers_expire(l, now * 1000);
-    timers_add(l, "Forno", (now + 1700) * 1000);
-    Gfx normal(frame, false), inverted(other, false, true);
-    for (Page page : {Page::Weather, Page::Timers}) {
-        const UiState s = {page, now * 1000, true, false, false, 25, 82, false, &w, &l};
-        ui_draw(normal, s); ui_draw(inverted, s);
-        for (int i = 0; i < kFrameBytes; ++i) TEST_ASSERT_EQUAL_HEX8(static_cast<uint8_t>(~frame[i]), other[i]);
-        save(inverted, page == Page::Weather ? "scuro_meteo" : "scuro_timer");
+static const int64_t kNow = utc_from_civil(2027, 4, 14, 10, 0, 0);
+static const char *kNice =
+    "{\"current\":{\"temperature_2m\":18.2,\"weather_code\":2},\"daily\":{"
+    "\"time\":[\"2027-04-14\",\"2027-04-15\",\"2027-04-16\",\"2027-04-17\",\"2027-04-18\",\"2027-04-19\",\"2027-04-20\",\"2027-04-21\"],"
+    "\"weather_code\":[2,61,80,3,1,0,2,95],"
+    "\"temperature_2m_max\":[21,17,16,18,20,22,23,19],\"temperature_2m_min\":[11,10,9,8,9,11,12,13],"
+    "\"precipitation_probability_max\":[10,75,60,20,5,0,10,85]}}";
+
+struct Scene {
+    Weather weather = {};
+    TimerList timers = {};
+    UiState state;
+    Scene(Page page, uint8_t theme, uint8_t language, bool dark)
+    {
+        weather_parse(kNice, kNow, weather);
+        timers_add(timers, 1, 8, (kNow - 60) * 1000); timers_expire(timers, kNow * 1000);
+        timers_add(timers, 2, 10, (kNow + 480) * 1000); timers_add(timers, 4, 30, (kNow + 1500) * 1000);
+        timers_add(timers, 5, 60, (kNow + 3300) * 1000);
+        state = {page, {theme, language, dark}, kNow * 1000, true, false, false, 25, 82, false, &weather, &timers};
     }
+};
+static void draw(const Scene &s, const char *name = nullptr)
+{
+    Gfx g(frame, false, s.state.prefs.dark);
+    UiState state = s.state;
+    state.weather = &s.weather; state.timers = &s.timers;
+    ui_draw(g, state);
+    if (name) save(g, name);
 }
-// Sample screens used by the README.
+static const char *const kThemeIds[] = {"modern", "fun", "serious", "futuristic", "ancient", "vintage", "orbit"};
+
+// Sample screens for the README and for checking by eye.
 static void test_showcase()
 {
-    const char *reply =
-        "{\"current\":{\"temperature_2m\":18.2,\"weather_code\":2},\"daily\":{"
-        "\"time\":[\"2027-04-14\",\"2027-04-15\",\"2027-04-16\",\"2027-04-17\",\"2027-04-18\",\"2027-04-19\",\"2027-04-20\",\"2027-04-21\"],"
-        "\"weather_code\":[2,61,80,3,1,0,2,95],"
-        "\"temperature_2m_max\":[21,17,16,18,20,22,23,19],\"temperature_2m_min\":[11,10,9,8,9,11,12,13],"
-        "\"precipitation_probability_max\":[10,75,60,20,5,0,10,85]}}";
-    const int64_t now = utc_from_civil(2027, 4, 14, 10, 0, 0);
-    Weather w = {};
-    TEST_ASSERT_TRUE(weather_parse(reply, now, w));
-    TimerList l = {};
-    timers_add(l, "Uova", (now - 60) * 1000); timers_expire(l, now * 1000);
-    timers_add(l, "Pasta", (now + 480) * 1000); timers_add(l, "Forno", (now + 1500) * 1000);
-    timers_add(l, "Bucato", (now + 3300) * 1000);
-    for (bool dark : {false, true}) {
-        Gfx g(frame, false, dark);
-        for (Page page : {Page::Weather, Page::Timers}) {
-            const UiState s = {page, now * 1000, true, false, false, 25, 82, false, &w, &l};
-            ui_draw(g, s);
-            save(g, page == Page::Weather ? dark ? "readme_weather_dark" : "readme_weather_light"
-                                          : dark ? "readme_timers_dark" : "readme_timers_light");
+    char name[64];
+    for (uint8_t th = 0; th < kThemeCount; ++th) {
+        for (int dark = 0; dark < 2; ++dark) {
+            const char *mode = dark ? "dark" : "light";
+            snprintf(name, sizeof(name), "%s_weather_%s", kThemeIds[th], mode); draw(Scene(Page::Weather, th, 0, dark), name);
+            snprintf(name, sizeof(name), "%s_timers_%s", kThemeIds[th], mode); draw(Scene(Page::Timers, th, 0, dark), name);
+            snprintf(name, sizeof(name), "%s_settings_%s", kThemeIds[th], mode); draw(Scene(Page::Settings, th, 0, dark), name);
         }
+    }
+    for (uint8_t la = 0; la < kLanguageCount; ++la) for (uint8_t th : {0, 3, 5, 6}) {
+        snprintf(name, sizeof(name), "lang_%s_%s_weather", kLanguages[la].code, kThemeIds[th]); draw(Scene(Page::Weather, th, la, false), name);
+        snprintf(name, sizeof(name), "lang_%s_%s_timers", kLanguages[la].code, kThemeIds[th]); draw(Scene(Page::Timers, th, la, false), name);
+    }
+    Scene stale(Page::Weather, kDefaultTheme, 0, true);
+    stale.state.now_ms += 86400000; stale.state.update_failed = true;
+    draw(stale, "state_stale");
+    Scene ringing(Page::Timers, kDefaultTheme, 0, true);
+    ringing.state.ringing = true; ringing.state.draft_minutes = 0;
+    draw(ringing, "state_ringing");
+    Gfx g(frame, false, true);
+    ui_draw_low_battery(g, {kDefaultTheme, 0, 1}); save(g, "state_low_battery");
+}
+
+// Every theme and language with the widest content: nothing missing, nothing cut.
+static void test_all_text_fits()
+{
+    int bad = 0;
+    const uint8_t codes[] = {0, 1, 2, 3, 45, 51, 61, 65, 66, 80, 71, 95, 96};
+    for (uint8_t th = 0; th < kThemeCount; ++th) for (uint8_t la = 0; la < kLanguageCount; ++la) {
+        const auto check = [&](const char *what) {
+            if (!g_text_audit.missing && !g_text_audit.overflow) return;
+            printf("%s %s %s: %d missing, %d too wide\n", kThemeIds[th], kLanguages[la].code, what, g_text_audit.missing, g_text_audit.overflow);
+            g_text_audit = {}; ++bad;
+        };
+        g_text_audit = {};
+        for (int month = 1; month <= 12; ++month) {
+            Scene s(Page::Weather, th, la, false);
+            const int64_t now = utc_from_civil(2027, month, 16 + month, 21, 28, 0);
+            s.state.now_ms = now * 1000; s.state.battery = 100; s.state.external_power = true;
+            s.weather.updated = now - (month % 2 ? 0 : 86400);
+            s.weather.now_temp = month % 3 ? -28 : -8; s.weather.now_code = codes[month];
+            s.state.update_failed = month % 4 == 0;
+            for (int i = 0; i < s.weather.count; ++i)
+                s.weather.days[i] = {date_add(local_date(now), i), -28, -18, codes[(i + month) % 13], 100};
+            draw(s);
+        }
+        check("weather");
+        Scene t(Page::Timers, th, la, false);
+        for (int round = 0; round < 3; ++round) {
+            t.timers = {};
+            for (int i = 0; i < 6; ++i)
+                timers_add(t.timers, round == 1 ? kCustomTimer : i, round == 1 ? 1439 - i : 60, kNow * 1000 + (round == 2 ? -60000 : (1439 - i) * 60000LL));
+            timers_expire(t.timers, kNow * 1000);
+            t.state.draft_minutes = 1439; t.state.ringing = round == 2;
+            draw(t);
+        }
+        check("timers");
+        t.timers = {}; draw(t); check("no timers");
+        draw(Scene(Page::Settings, th, la, false)); check("settings");
+        Scene offline(Page::Weather, th, la, false); offline.weather = {}; draw(offline); check("offline");
+        Gfx g(frame, false); ui_draw_low_battery(g, {th, la, 0}); check("low battery");
+    }
+    TEST_ASSERT_EQUAL(0, bad);
+}
+static void test_language_tables()
+{
+    TEST_ASSERT_EQUAL(0, language_index("en")); TEST_ASSERT_EQUAL(1, language_index("it")); TEST_ASSERT_EQUAL(0, language_index("??"));
+    for (const Language &l : kLanguages) {
+        for (int i = 0; i < static_cast<int>(Text::Count); ++i) TEST_ASSERT_TRUE(l.texts[i] && *l.texts[i]);
+        for (const char *s : l.presets) TEST_ASSERT_TRUE(s && *s);
+        for (const char *s : l.sky) TEST_ASSERT_TRUE(s && *s);
+        for (Text k : {Text::Updated, Text::Ends, Text::Done}) TEST_ASSERT_NOT_NULL(strstr(l[k], "{t}"));
+        TEST_ASSERT_NOT_NULL(strstr(l[Text::Min], "{n}")); TEST_ASSERT_NOT_NULL(strstr(l[Text::HoursMin], "{m}"));
+    }
+}
+static void test_capitals_and_templates()
+{
+    char out[64];
+    lang_upper(out, sizeof(out), "Tè größe œufs ñ 25 июня ґї"); TEST_ASSERT_EQUAL_STRING("TÈ GRÖSSE ŒUFS Ñ 25 ИЮНЯ ҐЇ", out);
+    lang_upper(out, sizeof(out), "今日 ÷"); TEST_ASSERT_EQUAL_STRING("今日 ÷", out);
+    char tiny[8]; lang_upper(tiny, sizeof(tiny), "èèèèèèèè"); TEST_ASSERT_TRUE(strlen(tiny) < 8);
+    Marks k; k.d = "25"; k.o = "12月"; k.w = "金";
+    lang_expand(out, sizeof(out), kLanguages[language_index("ja")].date, k); TEST_ASSERT_EQUAL_STRING("12月25日(金)", out);
+}
+// The check used by test_all_text_fits must notice a character no font has.
+static void test_missing_character_is_noticed()
+{
+    static const Glyph glyph[] = {{'a', 0, 0, 0, 0, 0, 5}};
+    const Font font = {nullptr, glyph, 1, 10};
+    Gfx g(frame, false);
+    g_text_audit = {};
+    g.text(0, 0, "a☃a", {{&font}});
+    TEST_ASSERT_EQUAL(1, g_text_audit.missing);
+    g_text_audit = {};
+}
+static void test_prefs()
+{
+    TEST_ASSERT_TRUE(prefs_valid(prefs_default()));
+    TEST_ASSERT_FALSE(prefs_valid({kThemeCount, 0, 0}));
+    TEST_ASSERT_FALSE(prefs_valid({0, kLanguageCount, 0}));
+    TEST_ASSERT_FALSE(prefs_valid({0, 0, 255}));
+}
+static void test_dark_is_exact_negative()
+{
+    static uint8_t light[kFrameBytes];
+    for (uint8_t th = 0; th < kThemeCount; ++th) for (Page page : {Page::Weather, Page::Timers}) {
+        draw(Scene(page, th, 0, false)); memcpy(light, frame, sizeof(light));
+        draw(Scene(page, th, 0, true));
+        for (int i = 0; i < kFrameBytes; ++i) TEST_ASSERT_EQUAL_HEX8(static_cast<uint8_t>(~light[i]), frame[i]);
     }
 }
 static void test_hits()
 {
-    TimerList l = {}; Weather w = {};
-    UiState s = {Page::Timers, 0, true, false, false, 0, 50, false, &w, &l};
-    TEST_ASSERT_TRUE(ui_hit(s, 100, 770).action == UiAction::ShowWeather);
-    TEST_ASSERT_TRUE(ui_hit(s, 400, 770).action == UiAction::ShowTimers);
-    TEST_ASSERT_TRUE(ui_hit(s, 440, 80).action == UiAction::None);     // no timer in that row
-    TEST_ASSERT_TRUE(ui_hit(s, 240, 700).action == UiAction::None);    // nothing to start
-    timers_add(l, "a", 1); s.draft_minutes = 5;
-    TEST_ASSERT_TRUE(ui_hit(s, 440, 80).action == UiAction::CancelTimer);
-    TEST_ASSERT_TRUE(ui_hit(s, 240, 700).action == UiAction::StartDraft);
-    const UiHit p = ui_hit(s, 400, 490);
-    TEST_ASSERT_TRUE(p.action == UiAction::AddPreset); TEST_ASSERT_EQUAL(5, p.value);
-    TEST_ASSERT_EQUAL(30, ui_hit(s, 400, 630).value);
-    s.page = Page::Weather;
-    TEST_ASSERT_TRUE(ui_hit(s, 240, 700).action == UiAction::None);
+    Scene sc(Page::Timers, 0, 0, false);
+    UiState s = sc.state; s.weather = &sc.weather; s.timers = &sc.timers; s.draft_minutes = 0;
+    const auto is = [&](int x, int y, UiAction a, int v = 0) {
+        const UiHit h = ui_hit(s, x, y);
+        TEST_ASSERT_EQUAL(static_cast<int>(a), static_cast<int>(h.action)); TEST_ASSERT_EQUAL(v, h.value);
+    };
+    is(100, 770, UiAction::ShowWeather); is(300, 770, UiAction::ShowTimers); is(440, 770, UiAction::ShowSettings);
+    is(440, 80, UiAction::CancelTimer); is(440, 350, UiAction::None); is(240, 700, UiAction::None);
+    s.draft_minutes = 5; is(240, 700, UiAction::StartDraft); is(400, 560, UiAction::ResetDraft);
+    is(400, 490, UiAction::AddPreset, 5); is(400, 630, UiAction::AddMinutes, 30);
+    s.prefs.language = language_index("ar");                       // mirrored
+    is(40, 80, UiAction::CancelTimer); is(80, 490, UiAction::AddPreset, 5); is(40, 770, UiAction::ShowSettings);
+    is(400, 630, UiAction::AddMinutes, 1);
+    s.prefs.language = 0; s.page = Page::Settings;
+    is(100, 100, UiAction::SetTheme, 0); is(400, 200, UiAction::SetTheme, 5); is(400, 250, UiAction::ToggleDark);
+    is(100, 340, UiAction::SetLanguage, 0); is(100, 700, UiAction::SetLanguage, 12); is(400, 700, UiAction::None);
+    s.page = Page::Weather; is(240, 700, UiAction::None);
 }
 static void test_flip_is_half_turn()
 {
@@ -239,6 +322,9 @@ int main()
     RUN_TEST(test_timers_reload_and_corruption); RUN_TEST(test_reconcile);
     RUN_TEST(test_slots_and_dst); RUN_TEST(test_dates);
     RUN_TEST(test_weather_good); RUN_TEST(test_weather_bad_keeps_old);
-    RUN_TEST(test_screens); RUN_TEST(test_inverted_is_exact_negative); RUN_TEST(test_showcase); RUN_TEST(test_hits); RUN_TEST(test_flip_is_half_turn);
+    RUN_TEST(test_language_tables); RUN_TEST(test_capitals_and_templates); RUN_TEST(test_prefs);
+    RUN_TEST(test_missing_character_is_noticed);
+    RUN_TEST(test_all_text_fits); RUN_TEST(test_dark_is_exact_negative); RUN_TEST(test_showcase);
+    RUN_TEST(test_hits); RUN_TEST(test_flip_is_half_turn);
     return UNITY_END();
 }

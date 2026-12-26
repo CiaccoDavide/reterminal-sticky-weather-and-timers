@@ -23,6 +23,7 @@ struct Weather {
 // Parses an Open-Meteo reply. On failure `out` is unchanged.
 bool weather_parse(const char *json, int64_t now, Weather &out);
 
-enum class Sky : uint8_t { Clear, Partly, Cloudy, Fog, Drizzle, Rain, Snow, Storm };
+// Same order as SKY in tools/languages.py.
+enum class Sky : uint8_t { Clear, MostlyClear, Partly, Overcast, Fog, Drizzle, Rain, HeavyRain, Freezing, Showers, Snow, Storm, Hail };
+constexpr int kSkyCount = 13;
 Sky weather_sky(uint8_t code);
-const char *weather_text(uint8_t code);   // Italian

@@ -66,7 +66,7 @@ esp_err_t display_init()
     s_frame = static_cast<uint8_t *>(heap_caps_malloc(kFrameBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!s_frame) s_frame = static_cast<uint8_t *>(heap_caps_malloc(kFrameBytes, MALLOC_CAP_8BIT));
     if (!s_frame) return ESP_ERR_NO_MEM;
-    static Gfx gfx(s_frame, kFlipScreen, kInvertColors);
+    static Gfx gfx(s_frame, kFlipScreen);
     s_gfx = &gfx;
 
     Sht40Reading room = {};

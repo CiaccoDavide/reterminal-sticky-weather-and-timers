@@ -2,13 +2,15 @@
 #include <cstdint>
 
 constexpr int kMaxTimers = 6;
+constexpr int8_t kCustomTimer = -1;
 
 enum class TimerState : uint8_t { Empty = 0, Running, Expired };
 
 struct Timer {
     int64_t end_ms;      // UTC milliseconds
     TimerState state;
-    char name[15];
+    int8_t preset;       // index in kPresets, or kCustomTimer
+    uint16_t minutes;    // full duration
 };
 
 // Plain data: stored as is in flash.
@@ -17,7 +19,7 @@ struct TimerList {
 };
 
 // False when all places hold running timers. An expired one makes room.
-bool timers_add(TimerList &list, const char *name, int64_t end_ms);
+bool timers_add(TimerList &list, int8_t preset, uint16_t minutes, int64_t end_ms);
 void timers_remove(TimerList &list, int index);
 // Marks due timers and returns how many have just expired.
 int timers_expire(TimerList &list, int64_t now_ms);

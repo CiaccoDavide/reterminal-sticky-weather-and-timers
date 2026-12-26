@@ -1,6 +1,5 @@
 #include "timers.h"
 #include <algorithm>
-#include <cstring>
 
 static void sort_list(TimerList &list)
 {
@@ -14,26 +13,15 @@ static void sort_list(TimerList &list)
     });
 }
 
-// Copies without leaving half of a multi-byte UTF-8 character at the end.
-static void copy_name(char (&to)[15], const char *from)
-{
-    size_t n = strnlen(from, sizeof(to));
-    if (n == sizeof(to)) {
-        n = sizeof(to) - 1;
-        while (n > 0 && (static_cast<uint8_t>(from[n]) & 0xC0) == 0x80) --n;
-    }
-    memset(to, 0, sizeof(to));
-    memcpy(to, from, n);
-}
-
-bool timers_add(TimerList &list, const char *name, int64_t end_ms)
+bool timers_add(TimerList &list, int8_t preset, uint16_t minutes, int64_t end_ms)
 {
     // Sorted: the last place is empty, or the oldest expired, or running.
     Timer &slot = list.items[kMaxTimers - 1];
     if (slot.state == TimerState::Running) return false;
     slot.end_ms = end_ms;
     slot.state = TimerState::Running;
-    copy_name(slot.name, name);
+    slot.preset = preset;
+    slot.minutes = minutes;
     sort_list(list);
     return true;
 }
@@ -100,7 +88,7 @@ void timers_sanitize(TimerList &list)
 {
     for (Timer &t : list.items) {
         if (t.state != TimerState::Running && t.state != TimerState::Expired) t = Timer{};
-        t.name[sizeof(t.name) - 1] = 0;
+        if (t.preset < kCustomTimer || t.preset > 5) t.preset = kCustomTimer;
     }
     sort_list(list);
 }
