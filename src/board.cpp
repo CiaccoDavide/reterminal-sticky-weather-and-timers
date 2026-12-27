@@ -1,5 +1,4 @@
 #include "board.h"
-#include <algorithm>
 #include <cstdio>
 #include "bq27220.h"
 #include "driver/gpio.h"
@@ -8,6 +7,7 @@
 #include "esp_check.h"
 #include "esp_intr_alloc.h"
 #include "esp_log.h"
+#include "esp_rom_sys.h"
 #include "esp_sleep.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -22,10 +22,10 @@ constexpr gpio_num_t pin(int n) { return static_cast<gpio_num_t>(n); }
 
 i2c_master_bus_handle_t s_bus = nullptr;
 i2c_master_dev_handle_t s_gauge = nullptr;
-int s_wake_current = 0;
 
 struct Output { int gpio; int level; };
-// Levels at start-up. The first two keep the board powered.
+// Levels at start-up. The first two take the power latch: a rising edge on LOCK
+// stores the level of HOLD, so their order matters.
 constexpr Output kOutputs[] = {
     {PIN_POWER_HOLD, 1}, {PIN_POWER_LOCK, 1}, {PIN_BAT_CHG_EN, 0},   // charger enable is active low
     {PIN_EPD_EN, 1}, {PIN_SD_EN, 0}, {PIN_MIC_EN, 0},
@@ -72,7 +72,8 @@ uint64_t released_buttons()
 
 esp_err_t board_init()
 {
-    // Set each level before releasing its hold: the power latch must never drop.
+    // First of all: until the latch is taken, only the pressed button keeps the power on.
+    // Set each level before releasing its hold.
     for (const Output &o : kOutputs) {
         gpio_set_level(pin(o.gpio), o.level);
         make_output(o.gpio);
@@ -83,6 +84,7 @@ esp_err_t board_init()
     }
     gpio_deep_sleep_hold_dis();
     hold_outputs(false);
+    ESP_LOGI(kTag, "Power latched %lld ms after start", esp_timer_get_time() / 1000);
 
     gpio_config_t in = {};
     in.mode = GPIO_MODE_INPUT;
@@ -111,15 +113,9 @@ esp_err_t board_init()
     gauge.device_address = BQ27220_I2C_ADDR;
     gauge.scl_speed_hz = 400000;
     ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(s_bus, &gauge, &s_gauge), kTag, "gauge");
-    // The gauge measures once a second, so just after waking this is still the
-    // current drawn during sleep.
-    uint16_t raw;
-    if (bq27220_read_word(s_gauge, 0x0C, raw)) s_wake_current = static_cast<int16_t>(raw);
-    ESP_LOGI(kTag, "Current at wake: %.1f mA, read %lld ms after start", s_wake_current / 10.0, esp_timer_get_time() / 1000);
     return ESP_OK;
 }
 
-int board_wake_current() { return s_wake_current; }
 i2c_master_bus_handle_t board_sensor_bus() { return s_bus; }
 bool board_external_power() { return gpio_get_level(pin(PIN_EXTERNAL_POWER)) != 0; }
 
@@ -145,15 +141,32 @@ WakeCause board_wake_cause()
     return WakeCause::Ok;
 }
 
-void board_deep_sleep(int64_t ms)
+// Releases the power latch, as in Seeed's demo_power.cpp. On battery the power ends here.
+static void release_latch()
+{
+    gpio_set_level(pin(PIN_POWER_HOLD), 0);
+    for (int level : {0, 1, 0}) {
+        gpio_set_level(pin(PIN_POWER_LOCK), level);
+        esp_rom_delay_us(10);
+    }
+    vTaskDelay(pdMS_TO_TICKS(250));
+}
+
+void board_off()
 {
     const uint64_t mask = released_buttons();
-    for (const Output &o : kOutputs) gpio_set_level(pin(o.gpio), o.level);
+    ESP_LOGI(kTag, "Switching off");
+    fflush(stdout);
+    uart_wait_tx_idle_polling(UART_NUM_0);
+    release_latch();
+
+    // Still here: USB powers the board. Sleep with the latch released, so that
+    // unplugging the cable switches it off.
     for (const auto &b : kButtons) rtc_gpio_pullup_en(pin(b.gpio));
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
     if (mask) ESP_ERROR_CHECK(esp_sleep_enable_ext1_wakeup_io(mask, ESP_EXT1_WAKEUP_ANY_LOW));
-    if (ms > 0 || !mask) esp_sleep_enable_timer_wakeup(std::max<int64_t>(ms > 0 ? ms : 3600000, 1000) * 1000);
-    ESP_LOGI(kTag, "Deep sleep until a button is pressed");
+    if (!mask) esp_sleep_enable_timer_wakeup(3600LL * 1000000);      // all buttons stuck: look again later
+    ESP_LOGI(kTag, "Still powered: deep sleep until a button is pressed");
     fflush(stdout);
     uart_wait_tx_idle_polling(UART_NUM_0);
     hold_outputs(true);

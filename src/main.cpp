@@ -19,10 +19,10 @@
 namespace {
 
 constexpr char kTag[] = "app";
-constexpr uint32_t kMagic = 0x53544B34;
+constexpr uint32_t kMagic = 0x53544B35;
 constexpr int64_t kExpiredKeepMs = 3600 * 1000;
 
-// Survives deep sleep, not a reset.
+// Survives deep sleep in RTC memory. Also saved in flash, for when the power is cut.
 struct Retained {
     uint32_t magic;
     Weather weather;
@@ -48,7 +48,7 @@ int32_t today() { return clock_valid() ? local_date(clock_ms() / 1000) : 0; }
 
 void log_battery()
 {
-    if (clock_valid() && storage_log_battery(clock_ms() / 1000, battery, board_external_power(), board_wake_current(), r.usage))
+    if (clock_valid() && storage_log_battery(clock_ms() / 1000, battery, board_external_power(), r.usage))
         r.usage = {};
 }
 
@@ -104,15 +104,24 @@ void update_weather()
     r.update_failed = !net.weather_ok;
     battery = board_battery();
     log_battery();
+    storage_save_state(&r, sizeof(r));
+}
+
+void load_state()
+{
+    if (storage_load_state(&r, sizeof(r)) && r.magic == kMagic && r.weather.count <= kForecastDays) return;
+    r = Retained{};
+    r.magic = kMagic;
 }
 
 // Until a button is pressed: nothing is scheduled.
-[[noreturn]] void deep_sleep()
+[[noreturn]] void switch_off()
 {
     if (display_ready) display_sleep();
     r.usage.light_sleep_ms += static_cast<uint32_t>(light_us / 1000);
     r.usage.awake_ms += static_cast<uint32_t>((esp_timer_get_time() - light_us) / 1000);
-    board_deep_sleep(0);
+    storage_save_state(&r, sizeof(r));
+    board_off();
 }
 
 void add_timer(int8_t preset, int minutes)
@@ -242,13 +251,15 @@ extern "C" void app_main()
 {
     const WakeCause cause = board_wake_cause();
     ESP_ERROR_CHECK(board_init());
+    buzzer_init();
+    if (cause == WakeCause::Reset) buzzer_click();      // the button can be let go
     storage_init();
     sticky_sht40_init(board_sensor_bus());
     clock_init();
     if (cause == WakeCause::Reset || r.magic != kMagic) {
-        r = Retained{};
-        r.magic = kMagic;
+        load_state();
         storage_print_battery_log();
+        ESP_LOGI(kTag, "Saved forecast: %d days", r.weather.count);
     }
     storage_load_timers(timers);
     prefs = storage_load_prefs();
@@ -265,17 +276,15 @@ extern "C" void app_main()
             display_gfx().set_invert(prefs.dark);
             ui_draw_low_battery(display_gfx(), prefs);
             display_full();
-            display_sleep();
             r.low_battery_shown = true;
         }
-        board_deep_sleep(0);
+        switch_off();
     }
 
-    // Only happens after going to sleep with a stuck button: see board_deep_sleep.
-    if (cause == WakeCause::Timer && !timers_running(timers)) deep_sleep();
+    // Only happens after going to sleep with stuck buttons: see board_off.
+    if (cause == WakeCause::Timer && !timers_running(timers)) switch_off();
     if (cause != WakeCause::Reset) log_battery();
 
-    buzzer_init();
     if (timers_running(timers)) timers_changed();      // re-arm after a reset
 
     input_init();
@@ -298,7 +307,7 @@ extern "C" void app_main()
 
     while (true) {
         interact();
-        if (!timers_running(timers)) deep_sleep();
+        if (!timers_running(timers)) switch_off();
         sleep_with_timers();
     }
 }

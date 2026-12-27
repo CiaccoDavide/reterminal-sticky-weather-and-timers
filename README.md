@@ -62,7 +62,8 @@ Early release. Checked so far, on one unit with the SSD1677 display controller:
 | Translations | Written by an AI assistant, not yet reviewed by native speakers |
 | Touch accuracy, alarm sound, light sleep during timers | Implemented, not yet verified on the device |
 | SSD2677 display controller | Supported by the driver, not tested |
-| Battery life | Under investigation: an early reading showed much higher use than expected, about 25 mA on average over 6 hours |
+| Switching off on battery, starting with OK | Implemented, not yet verified on the device |
+| Battery life | Not yet measured with the current version. Deep sleep drew 26 to 31 mA, so the device now switches off instead |
 
 ## Themes
 
@@ -222,7 +223,7 @@ Open `include/secrets.h` in a text editor and change only the text between the q
 
 ### 4. Connect and flash
 
-1. Connect the Sticky by USB and press a button to wake it.
+1. Connect the Sticky by USB and it turns on by itself.
 2. In the project folder, run:
 
    ```bash
@@ -270,12 +271,12 @@ Get the new code (`git pull`, or a new ZIP with your `secrets.h` copied into `in
 | **Touch** | Switch page | Presets, duration, cancel, switch page | Theme, language, light/dark, switch page |
 
 - The gear at the bottom opens the settings. A tap applies at once and is saved.
-- When the device is asleep, press a button to wake it. Touch is off during sleep.
-- On the weather page, one press of **OK** wakes it and downloads a new forecast. The other buttons don't use Wi-Fi.
-- It goes back to sleep 10 seconds after the last input on the weather page, 30 seconds on the others.
-- While it sleeps, the screen keeps the day it was last drawn. Waking it corrects the date and days.
+- **To turn it on, hold OK until it beeps**, about half a second. It then downloads a new forecast. For the timers, press **DOWN** right after: it is remembered until the update ends.
+- It switches off by itself 10 seconds after the last input on the weather page, 30 seconds on the others. The picture stays on the screen, with the day it was last drawn.
+- While timers run it stays on, and any button wakes it.
+- On USB it can't switch off, so it sleeps instead and any button wakes it. Plugging in the cable also turns it on.
 - While an alarm rings, any button or touch only stops the sound.
-- While timers run, the screen returns to the timer page before sleeping.
+- While timers run, the screen returns to the timer page when idle.
 
 ## Configuration
 
@@ -311,25 +312,27 @@ If you live outside Central Europe, set `kTimezone` as well as the coordinates.
 
 | Situation | State | What happens |
 |---|---|---|
-| No timers | Deep sleep | Wakes only for a button |
+| No timers, on battery | Off | Power is cut to the processor, screen and sensors. Only OK, or plugging in USB, turns it on |
+| No timers, on USB | Deep sleep | Wakes for a button. Unplugging the cable switches it off |
 | Timers running | Light sleep | Wakes once a minute for a quick refresh, and at each end time. Wi-Fi stays off |
 | In use | Awake | Touch is powered. Wi-Fi is on only during an update |
 
-- **No automatic updates:** Wi-Fi is used only when you press OK, and once after a reset to set the clock.
-- **Short time awake:** half a minute awake with touch on can cost more than a forecast update, so the weather page goes back to sleep after 10 seconds.
-- **Two sleep modes:** the display driver needs a full, flashing refresh after deep sleep. Light sleep keeps its state, so minute-by-minute updates stay quick. A full refresh every 20 partial ones clears ghosting.
+- **Off instead of asleep:** on the test unit, deep sleep drew 26 to 31 mA, enough to empty the battery in little more than a day. The cause wasn't found, so the firmware releases the board's power latch instead. Only the clock chip, battery gauge and charger stay powered, and the forecast is kept in flash.
+- **No automatic updates:** Wi-Fi is used only at start-up and when you press OK.
+- **Short time awake:** half a minute awake with touch on can cost more than a forecast update, so on the weather page it switches off after 10 seconds.
+- **Light sleep for timers:** the display driver needs a full, flashing refresh after deep sleep. Light sleep keeps its state, so minute-by-minute updates stay quick. A full refresh every 20 partial ones clears ghosting.
 - **Short Wi-Fi sessions:** the access point is remembered to avoid a scan. An early on-device update took 3.8 s including clock sync.
 - **Unused parts are off:** touch, microphone and SD card are unpowered during sleep.
-- **No live clock:** showing the time would mean waking every minute, all day.
+- **No live clock:** showing the time would mean staying on all day.
 - **Accurate timers:** the ESP32 sleep clock drifts, so it is corrected against the PCF8563 real-time clock at every wake.
 
 ### Measuring battery life
 
-The firmware records the remaining charge when you wake it, at most once an hour, and keeps the last 64 readings. To measure real use:
+The firmware records the remaining charge when it starts and updates, at most once an hour, and keeps the last 64 readings. To measure real use:
 
-1. Unplug the device and press a button to record the start.
+1. Unplug the device and turn it on with OK to record the start.
 2. Use it normally for at least two days.
-3. Press a button once more, then reconnect it. Open the serial monitor and reset the device:
+3. Turn it on once more, then reconnect it. Open the serial monitor and reset the device:
 
 ```bash
 pio device monitor -p PORT
@@ -342,21 +345,20 @@ The log is printed at start-up, one line per reading:
 | `utc` | Unix time |
 | `remaining_mAh`, `mV` | Battery charge and voltage |
 | `external` | 1 if connected to USB |
-| `sleep_mA` | Current just before waking. Negative means the battery was discharging |
 | `awake_s`, `light_sleep_s` | Seconds awake and in light sleep since the previous reading |
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    wake([Button, timer<br>or reset]) --> main[main.cpp]
+    wake([OK, USB, timer<br>or reset]) --> main[main.cpp]
     main --> net[net<br>Wi-Fi, HTTPS, NTP] --> weather[weather_parse]
     main --> timers[timers]
     main --> ui[ui + themes + lang<br>1-bit framebuffer]
     weather --> ui
     timers --> ui
     ui --> display[display<br>e-paper driver]
-    main --> sleep([Light or<br>deep sleep])
+    main --> sleep([Off, or<br>light sleep])
 ```
 
 | Path | Contents |
@@ -407,7 +409,8 @@ The tests then check every theme and language for missing characters and text th
 | Picture upside down | Set `kFlipScreen` to `true` |
 | Unreadable language | Tap the gear at the bottom, then a language. In Arabic the gear is on the left |
 | Wrong end times | Set `kTimezone` for your location |
-| Date or "Today" is a day behind | The screen isn't redrawn during sleep. Press a button |
+| Date or "Today" is a day behind | The screen isn't redrawn while off. Turn it on with OK |
+| Doesn't turn on | Hold **OK** until it beeps: UP and DOWN don't turn it on. If it still doesn't, charge it |
 | Traces of old images | Normal on e-paper after quick refreshes. The next full refresh clears them |
 
 For anything else, the serial monitor (115200 baud) logs each wake-up, update and refresh.
