@@ -19,7 +19,7 @@
 namespace {
 
 constexpr char kTag[] = "app";
-constexpr uint32_t kMagic = 0x53544B35;
+constexpr uint32_t kMagic = 0x53544B36;
 constexpr int64_t kExpiredKeepMs = 3600 * 1000;
 
 // Survives deep sleep in RTC memory. Also saved in flash, for when the power is cut.
@@ -109,7 +109,8 @@ void update_weather()
 
 void load_state()
 {
-    if (storage_load_state(&r, sizeof(r)) && r.magic == kMagic && r.weather.count <= kForecastDays) return;
+    if (storage_load_state(&r, sizeof(r)) && r.magic == kMagic && r.weather.count <= kForecastDays &&
+        r.weather.hour_count <= kForecastHours) return;
     r = Retained{};
     r.magic = kMagic;
 }
@@ -259,7 +260,7 @@ extern "C" void app_main()
     if (cause == WakeCause::Reset || r.magic != kMagic) {
         load_state();
         storage_print_battery_log();
-        ESP_LOGI(kTag, "Saved forecast: %d days", r.weather.count);
+        ESP_LOGI(kTag, "Saved forecast: %d days, %d hours", r.weather.count, r.weather.hour_count);
     }
     storage_load_timers(timers);
     prefs = storage_load_prefs();

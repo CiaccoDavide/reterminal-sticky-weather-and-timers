@@ -27,7 +27,8 @@ Low-power firmware for the [Seeed Studio reTerminal Sticky](https://www.seeedstu
 
 **Weather**
 
-- Current conditions, today, tomorrow and the six days after that
+- Current conditions, today, tomorrow and the six days after that, all on one screen
+- Today and tomorrow in detail: conditions and temperature every two hours, and a bar with the chance of rain for every hour. Today starts at the current hour and covers the next 16, tomorrow runs from 08:00 to midnight
 - Temperatures, chance of rain, date and time of the last update
 - Updates only when you press OK, to save battery
 - If an update fails, the last forecast stays on screen, marked as not updated
@@ -62,8 +63,8 @@ Early release. Checked so far, on one unit with the SSD1677 display controller:
 | Translations | Written by an AI assistant, not yet reviewed by native speakers |
 | Touch accuracy, alarm sound, light sleep during timers | Implemented, not yet verified on the device |
 | SSD2677 display controller | Supported by the driver, not tested |
-| Switching off on battery, starting with OK | Implemented, not yet verified on the device |
-| Battery life | Not yet measured with the current version. Deep sleep drew 26 to 31 mA, so the device now switches off instead |
+| Switching off on battery, starting with OK | Working on the device |
+| Battery life | 3.4 mAh used in 83 hours unplugged on the test unit, with at least 5 starts and about 4 minutes of timers: 0.04 mA on average. The battery holds 750 mAh |
 
 ## Themes
 

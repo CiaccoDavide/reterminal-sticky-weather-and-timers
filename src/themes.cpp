@@ -420,21 +420,28 @@ void orbit_cloud(Gfx &g, float x, float y, float s)
 }  // namespace
 
 const Theme kThemes[kThemeCount] = {
-    {SET(Modern), Companion::Sans, false, false, modern_frame, modern_tab, modern_rule, straight_hair, modern_gauge, modern_sun, modern_cloud},
-    {SET(Fun), Companion::Round, false, false, fun_frame, fun_tab, fun_rule, fun_hair, fun_gauge, fun_sun, fun_cloud},
-    {SET(Serious), Companion::Serif, false, false, serious_frame, serious_tab, serious_rule, straight_hair, serious_gauge, serious_sun, serious_cloud},
-    {SET(Futuristic), Companion::Sans, true, false, future_frame, future_tab, future_rule, straight_hair, future_gauge, future_sun, future_cloud},
-    {SET(Ancient), Companion::Serif, false, false, ancient_frame, ancient_tab, ancient_rule, straight_hair, ancient_gauge, ancient_sun, ancient_cloud},
-    {SET(Vintage), Companion::Serif, false, false, vintage_frame, vintage_tab, vintage_rule, straight_hair, vintage_gauge, vintage_sun, vintage_cloud},
-    {SET(Orbit), Companion::Round, false, true, orbit_frame, orbit_tab, orbit_rule, orbit_hair, orbit_gauge, orbit_sun, orbit_cloud},
+    {SET(Modern), Companion::Sans, false, modern_frame, modern_tab, modern_rule, straight_hair, modern_gauge, modern_sun, modern_cloud},
+    {SET(Fun), Companion::Round, false, fun_frame, fun_tab, fun_rule, fun_hair, fun_gauge, fun_sun, fun_cloud},
+    {SET(Serious), Companion::Serif, false, serious_frame, serious_tab, serious_rule, straight_hair, serious_gauge, serious_sun, serious_cloud},
+    {SET(Futuristic), Companion::Sans, true, future_frame, future_tab, future_rule, straight_hair, future_gauge, future_sun, future_cloud},
+    {SET(Ancient), Companion::Serif, false, ancient_frame, ancient_tab, ancient_rule, straight_hair, ancient_gauge, ancient_sun, ancient_cloud},
+    {SET(Vintage), Companion::Serif, false, vintage_frame, vintage_tab, vintage_rule, straight_hair, vintage_gauge, vintage_sun, vintage_cloud},
+    {SET(Orbit), Companion::Round, false, orbit_frame, orbit_tab, orbit_rule, orbit_hair, orbit_gauge, orbit_sun, orbit_cloud},
 };
 
-void theme_icon(Gfx &g, const Theme &th, Sky sky, float x, float y, float s)
+static void moon(Gfx &g, float cx, float cy, float s)
 {
+    g.disc(cx, cy, s * .34f, Black);
+    g.disc(cx + s * .17f, cy - s * .10f, s * .28f, White);
+}
+
+void theme_icon(Gfx &g, const Theme &th, Sky sky, bool night, float x, float y, float s)
+{
+    const auto sun = night ? moon : th.sun;
     const float t = s * .06f;
     switch (sky) {
-    case Sky::Clear: case Sky::MostlyClear: th.sun(g, x + s / 2, y + s / 2, s); return;
-    case Sky::Partly: th.sun(g, x + s * .66f, y + s * .36f, s * .72f); th.cloud(g, x, y + s * .20f, s * .85f); return;
+    case Sky::Clear: case Sky::MostlyClear: sun(g, x + s / 2, y + s / 2, s); return;
+    case Sky::Partly: sun(g, x + s * .66f, y + s * .36f, s * .72f); th.cloud(g, x, y + s * .20f, s * .85f); return;
     case Sky::Overcast: th.cloud(g, x, y + s * .08f, s); return;
     case Sky::Fog:
         th.cloud(g, x + s * .06f, y - s * .06f, s * .88f);
@@ -458,17 +465,6 @@ void theme_icon(Gfx &g, const Theme &th, Sky sky, float x, float y, float s)
         else if (sky == Sky::Drizzle) g.line(cx, y + s * .76f, cx - s * .02f, y + s * .82f, t, Black);
         else g.line(cx + s * .04f, y + s * .74f, cx - s * .05f, y + s * .94f, t, Black);
     }
-}
-
-void theme_dial(Gfx &g, float cx, float cy, float r, int percent)
-{
-    for (int i = 0; i < 24; ++i) { const Point p = polar(cx, cy, r, i * kPi / 12); g.disc(p.x, p.y, 1.2f, Black); }
-    if (percent <= 0) return;
-    const float end = -kPi / 2 + 2 * kPi * std::min(percent, 100) / 100;
-    arc(g, cx, cy, r, -kPi / 2, end, 5);
-    const Point p = polar(cx, cy, r, end);
-    g.disc(p.x, p.y, 6, Black);
-    g.disc(p.x, p.y, 2.2f, White);
 }
 
 void theme_gear(Gfx &g, float cx, float cy, float r, Ink ink)

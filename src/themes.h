@@ -11,7 +11,6 @@ struct Theme {
     FontSet fonts;
     Companion companion;
     bool caps;                   // labels in capitals
-    bool dial;                   // chance of rain as a ring instead of a bar
     void (*frame)(Gfx &, const Box &, bool filled);
     void (*tab)(Gfx &, const Box &);                 // background of the current tab
     void (*rule)(Gfx &, int y);                      // divider; uses y - 6 to y + 7
@@ -24,6 +23,5 @@ struct Theme {
 constexpr int kThemeCount = 7;
 extern const Theme kThemes[kThemeCount];
 
-void theme_icon(Gfx &g, const Theme &t, Sky sky, float x, float y, float s);
-void theme_dial(Gfx &g, float cx, float cy, float r, int percent);
+void theme_icon(Gfx &g, const Theme &t, Sky sky, bool night, float x, float y, float s);
 void theme_gear(Gfx &g, float cx, float cy, float r, Ink ink);

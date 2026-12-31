@@ -94,7 +94,8 @@ static bool download(char *buffer, size_t size)
 {
     esp_http_client_config_t config = {};
     config.url = "https://api.open-meteo.com/v1/forecast?latitude=" LATITUDE "&longitude=" LONGITUDE
-                 "&current=temperature_2m,weather_code"
+                 "&current=temperature_2m,weather_code,is_day"
+                 "&hourly=temperature_2m,weather_code,precipitation_probability,is_day&forecast_hours=72"
                  "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
                  "&timezone=auto&forecast_days=10";
     config.crt_bundle_attach = esp_crt_bundle_attach;
@@ -126,7 +127,7 @@ NetResult net_update(Weather &weather, NetCache &cache, bool sync_time)
             esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
             sync_time = esp_netif_sntp_init(&sntp) == ESP_OK;
         }
-        static char body[6144];
+        static char body[8192];            // a reply is about 3.4 KB
         const bool got = download(body, sizeof(body));
         if (sync_time) {
             result.time_ok = esp_netif_sntp_sync_wait(pdMS_TO_TICKS(5000)) == ESP_OK;

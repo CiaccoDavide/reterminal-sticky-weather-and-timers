@@ -1,4 +1,5 @@
 #include <unity.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -120,6 +121,32 @@ static void test_weather_good()
     TEST_ASSERT_EQUAL(kRainUnknown, w.days[7].rain);
     TEST_ASSERT_EQUAL(20270101, w.days[7].date);
 }
+// The clocks go back in the middle of these hours: local 02:00 comes twice.
+static std::string hourly_reply(int hours, int broken)
+{
+    std::string time, temp, code, rain, day;
+    for (int i = 0; i < hours; ++i) {
+        const char *sep = i ? "," : "";
+        char at[32]; snprintf(at, sizeof(at), "\"2027-10-%02dT%02d:00\"", 30 + (i + 22) / 24, (i + 22) % 24);
+        time += std::string(sep) + at; temp += sep + std::string(i == broken ? "null" : std::to_string(i % 40) + ".4");
+        code += sep + std::to_string(i % 4); rain += sep + std::string(i == 1 ? "null" : std::to_string(i)); day += sep + std::string(i < 9 ? "0" : "1");
+    }
+    return "{\"utc_offset_seconds\":7200,\"hourly\":{\"time\":[" + time + "],\"temperature_2m\":[" + temp + "],\"weather_code\":[" + code +
+           "],\"precipitation_probability\":[" + rain + "],\"is_day\":[" + day + "]}," + (kReply + 1);
+}
+static void test_weather_hours()
+{
+    Weather w = {};
+    TEST_ASSERT_TRUE(weather_parse(hourly_reply(20, -1).c_str(), 77, w));
+    TEST_ASSERT_EQUAL(20, w.hour_count);
+    TEST_ASSERT_EQUAL(utc_from_civil(2027, 10, 30, 20, 0, 0), w.first_hour);
+    TEST_ASSERT_EQUAL(19, w.hours[19].temp); TEST_ASSERT_EQUAL(3, w.hours[19].code); TEST_ASSERT_EQUAL(19, w.hours[19].rain);
+    TEST_ASSERT_EQUAL(kRainUnknown, w.hours[1].rain);
+    TEST_ASSERT_TRUE(w.hours[8].night); TEST_ASSERT_FALSE(w.hours[9].night);
+    TEST_ASSERT_TRUE(weather_parse(hourly_reply(100, -1).c_str(), 77, w)); TEST_ASSERT_EQUAL(kForecastHours, w.hour_count);
+    TEST_ASSERT_TRUE(weather_parse(hourly_reply(20, 5).c_str(), 77, w)); TEST_ASSERT_EQUAL(5, w.hour_count);   // stops at the gap
+    TEST_ASSERT_TRUE(weather_parse(kReply, 77, w)); TEST_ASSERT_EQUAL(0, w.hour_count);                        // days alone are fine
+}
 static void test_weather_bad_keeps_old()
 {
     Weather w = {}; w.updated = 5;
@@ -148,6 +175,22 @@ static const char *kNice =
     "\"temperature_2m_max\":[21,17,16,18,20,22,23,19],\"temperature_2m_min\":[11,10,9,8,9,11,12,13],"
     "\"precipitation_probability_max\":[10,75,60,20,5,0,10,85]}}";
 
+// A mild day with a rainy one after it, by the hour.
+static void add_hours(Weather &w, int64_t from)
+{
+    w.first_hour = from; w.hour_count = kForecastHours;
+    for (int i = 0; i < kForecastHours; ++i) {
+        const time_t at = from + i * 3600;
+        struct tm t; localtime_r(&at, &t);
+        const int h = t.tm_hour, day = i < 24 - 12 ? 0 : 1;
+        const int warm = h < 5 ? 0 : h < 15 ? h - 5 : std::max(0, 10 - (h - 15));
+        const int rain = day ? std::max(0, 75 - 9 * std::abs(h - 13)) : h > 18 ? (h - 18) * 5 : 0;
+        w.hours[i] = {static_cast<int8_t>((day ? 10 : 11) + warm * (day ? 7 : 10) / 10),
+                      static_cast<uint8_t>(rain > 60 ? 63 : rain > 30 ? 61 : rain > 10 ? 3 : h < 14 ? 2 : 1),
+                      static_cast<uint8_t>(rain), h < 6 || h > 20};
+    }
+}
+
 struct Scene {
     Weather weather = {};
     TimerList timers = {};
@@ -155,6 +198,7 @@ struct Scene {
     Scene(Page page, uint8_t theme, uint8_t language, bool dark)
     {
         weather_parse(kNice, kNow, weather);
+        add_hours(weather, kNow);
         timers_add(timers, 1, 8, (kNow - 60) * 1000); timers_expire(timers, kNow * 1000);
         timers_add(timers, 2, 10, (kNow + 480) * 1000); timers_add(timers, 4, 30, (kNow + 1500) * 1000);
         timers_add(timers, 5, 60, (kNow + 3300) * 1000);
@@ -190,6 +234,8 @@ static void test_showcase()
     Scene stale(Page::Weather, kDefaultTheme, 0, true);
     stale.state.now_ms += 86400000; stale.state.update_failed = true;
     draw(stale, "state_stale");
+    Scene days(Page::Weather, 0, 0, false); days.weather.hour_count = 0; draw(days, "state_no_hours");
+    Scene late(Page::Weather, kDefaultTheme, 0, true); late.state.now_ms += 11 * 3600000LL; draw(late, "state_late");
     for (uint8_t la : {0, 10, 11, 12}) {
         Scene old(Page::Weather, 0, la, false);
         old.state.now_ms += 20 * 86400000LL;
@@ -223,6 +269,8 @@ static void test_all_text_fits()
             s.state.update_failed = month % 4 == 0;
             for (int i = 0; i < s.weather.count; ++i)
                 s.weather.days[i] = {date_add(local_date(now), i), -28, -18, codes[(i + month) % 13], 100};
+            s.weather.first_hour = s.weather.updated / 3600 * 3600;
+            for (int i = 0; i < kForecastHours; ++i) s.weather.hours[i] = {-28, codes[(i + month) % 13], 100, i % 2 == 0};
             draw(s);
         }
         for (uint8_t code : codes) {                   // every condition beside the longest date
@@ -344,7 +392,7 @@ int main()
     UNITY_BEGIN();
     RUN_TEST(test_timers_sort_and_expire_together); RUN_TEST(test_timers_full_list);
     RUN_TEST(test_timers_cancel_shift_purge); RUN_TEST(test_minutes_left);
-    RUN_TEST(test_timers_reload_and_corruption); RUN_TEST(test_reconcile);
+    RUN_TEST(test_weather_hours); RUN_TEST(test_timers_reload_and_corruption); RUN_TEST(test_reconcile);
     RUN_TEST(test_daylight_saving_day_change); RUN_TEST(test_dates);
     RUN_TEST(test_weather_good); RUN_TEST(test_weather_bad_keeps_old);
     RUN_TEST(test_language_tables); RUN_TEST(test_capitals_and_templates); RUN_TEST(test_prefs);

@@ -100,7 +100,7 @@ struct Pen {
         th.hair(g, rtl ? kScreenW - x - (vertical ? 2 : length) : x, y, length, vertical);
     }
     void gauge(int x, int y, int w, int percent) const { th.gauge(g, rtl ? kScreenW - x - w : x, y, w, percent, rtl); }
-    void icon(uint8_t code, int x, int y, int s) const { theme_icon(g, th, weather_sky(code), rtl ? kScreenW - x - s : x, y, s); }
+    void icon(uint8_t code, bool night, int x, int y, int s) const { theme_icon(g, th, weather_sky(code), night, rtl ? kScreenW - x - s : x, y, s); }
 };
 
 struct Number {
@@ -189,6 +189,62 @@ int find_day(const Weather &w, int32_t date)
     return -1;
 }
 
+constexpr int kDayY[2] = {211, 355};
+constexpr int kColumns = 8, kColumnW = kInner / kColumns, kHoursPerColumn = 2;
+constexpr int kTomorrowFrom = 8;       // first hour shown
+constexpr int kBarH = 16;
+
+// UTC seconds of an hour of a local date.
+int64_t local_time(int32_t date, int hour)
+{
+    struct tm t = {};
+    t.tm_year = date / 10000 - 1900;
+    t.tm_mon = date / 100 % 100 - 1;
+    t.tm_mday = date % 100;
+    t.tm_hour = hour;
+    t.tm_isdst = -1;
+    return mktime(&t);
+}
+
+// One day: high, low and rain, then 16 hours from `from`, with a column every
+// two hours and a rain bar every hour.
+void day_block(const Pen &p, const Weather &w, int day, int y, Text title, int64_t from)
+{
+    const WeatherDay &d = w.days[day];
+    char text[24];
+    const int role = p.common(Text::Today, Text::Tomorrow, M, 163);
+    p.text(kMargin, y + p.face(M).chain[0]->baseline - p.face(role).chain[0]->baseline, title, role, 163);
+    range(text, sizeof(text), d, p.rtl);
+    p.text(250, y, text, M, 130, Align::Center);
+    percent(text, sizeof(text), d.rain);
+    const int used = p.text(kScreenW - kMargin, y + 4, text, S, 62, Align::Right);
+    p.text(kScreenW - kMargin - used - 8, y + 4, Text::Rain, S, 142 - used - 8, Align::Right);
+
+    const int64_t first = from >= w.first_hour ? (from - w.first_hour) / 3600 : -1;
+    if (first < 0 || first >= w.hour_count) {          // no hours that far: the whole day instead
+        p.icon(d.code, false, kScreenW / 2 - 42, y + 44, 84);
+        return;
+    }
+    const int bottom = y + 133;
+    for (int i = 0; i < kColumns * kHoursPerColumn && first + i < w.hour_count; ++i) {
+        const WeatherHour &h = w.hours[first + i];
+        const int x = kMargin + i / kHoursPerColumn * kColumnW;
+        if (i % kHoursPerColumn == 0) {
+            const int middle = x + kColumnW / 2;
+            clock_text(text, sizeof(text), (w.first_hour + (first + i) * 3600) * 1000);
+            text[2] = 0;                               // the hour alone
+            p.text(middle, y + 35, text, XS, kColumnW - 4, Align::Center);
+            p.icon(h.code, h.night, middle - 17, y + 58, 34);
+            snprintf(text, sizeof(text), "%d°", h.temp);
+            p.text(middle, y + 91, text, S, kColumnW - 2, Align::Center);
+        }
+        const int w_bar = kColumnW / kHoursPerColumn - 5;
+        const int bar_x = x + 2 + i % kHoursPerColumn * (w_bar + 5);
+        const int tall = h.rain == kRainUnknown ? 0 : (h.rain * kBarH + 50) / 100;
+        p.g.rect(p.rtl ? kScreenW - bar_x - w_bar : bar_x, bottom - tall, w_bar, tall + 1, Black);
+    }
+}
+
 void weather_page(const Pen &p, const UiState &s)
 {
     const Weather &w = *s.weather;
@@ -205,11 +261,11 @@ void weather_page(const Pen &p, const UiState &s)
         return;
     }
     char text[64], hour[24], stamp[48];
-    p.icon(w.now_code, 28, 62, 124);
+    p.icon(w.now_code, w.now_night, 28, 50, 104);
     snprintf(text, sizeof(text), "%d°", w.now_temp);
     const Face huge = {{p.th.fonts.huge}};
     if (Gfx::text_width(text, huge) > 300) ++g_text_audit.overflow;
-    p.g.text(p.rtl ? kMargin : kScreenW - kMargin, 40, text, huge, p.rtl ? Align::Left : Align::Right);
+    p.g.text(p.rtl ? kMargin : kScreenW - kMargin, 24, text, huge, p.rtl ? Align::Left : Align::Right);
 
     clock_text(hour, sizeof(hour), w.updated * 1000);
     char day[24];
@@ -218,50 +274,36 @@ void weather_page(const Pen &p, const UiState &s)
     with_time(text, sizeof(text), p.la[Text::Updated], stamp);
     int used = 0;
     if (s.update_failed) {
-        const Box alert = {kScreenW - kMargin - 206, 171, 206, 30};
+        const Box alert = {kScreenW - kMargin - 206, 152, 206, 25};
         p.frame(alert, true);
-        p.text(alert.x + alert.w / 2, alert.y + 2, Text::NotUpdated, S, alert.w - 28, Align::Center, White);
-        p.text(kScreenW - kMargin, 203, text, S, 206, Align::Right);
+        p.text(alert.x + alert.w / 2, alert.y - 1, Text::NotUpdated, S, alert.w - 28, Align::Center, White);
+        p.text(kScreenW - kMargin, 173, text, S, 206, Align::Right);
         used = 206;
     } else {
-        used = p.text(kScreenW - kMargin, 194, text, S, 230, Align::Right);
+        used = p.text(kScreenW - kMargin, 166, text, S, 230, Align::Right);
     }
-    p.text(kMargin, 190, p.la.sky[static_cast<int>(weather_sky(w.now_code))], M, kInner - used - 14);
+    p.text(kMargin, 162, p.la.sky[static_cast<int>(weather_sky(w.now_code))], M, kInner - used - 14);
 
-    p.th.rule(p.g, 240);
-    const int title = p.common(Text::Today, Text::Tomorrow, L, 206);
-    for (int i = 0; i < 2 && today + i < w.count; ++i) {
-        const WeatherDay &d = w.days[today + i];
-        const int x = i ? 254 : kMargin;
-        p.text(x, 248, i ? Text::Tomorrow : Text::Today, title, 206);
-        p.icon(d.code, x, 302, 84);
-        percent(text, sizeof(text), d.rain);
-        if (p.th.dial) {
-            const int cx = x + 164;
-            theme_dial(p.g, p.rtl ? kScreenW - cx : cx, 345, 36, d.rain == kRainUnknown ? 0 : d.rain);
-            p.text(cx, 334, text, S, 58, Align::Center);
-        } else {
-            p.text(x + 206, 304, Text::Rain, S, 112, Align::Right);
-            p.text(x + 206, 330, text, S, 112, Align::Right);
-            if (d.rain != kRainUnknown) p.gauge(x + 206 - 87, 364, 87, d.rain);
-        }
-        range(text, sizeof(text), d, p.rtl);
-        p.text(x, 390, text, L, 206);
+    p.th.rule(p.g, 206);
+    // Today from the current hour on, tomorrow from the morning.
+    day_block(p, w, today, kDayY[0], Text::Today, s.now_ms / 1000);
+    if (today + 1 < w.count) {
+        p.hair(kMargin, kDayY[1] - 4, kInner);
+        day_block(p, w, today + 1, kDayY[1], Text::Tomorrow, local_time(w.days[today + 1].date, kTomorrowFrom));
     }
-    p.hair(239, 258, 180, true);
-    p.th.rule(p.g, 450);
+    p.th.rule(p.g, 498);
 
     for (int i = 0; i < 6 && today + 2 + i < w.count; ++i) {
         const WeatherDay &d = w.days[today + 2 + i];
-        const int y = 455 + i * 47;
+        const int y = 503 + i * 39;
         date_text(text, sizeof(text), p.la, p.la.row, d.date);
-        p.text(kMargin, y + 5, text, M, 118);
-        p.icon(d.code, 142, y + 3, 42);
+        p.text(kMargin, y + 1, text, M, 118);
+        p.icon(d.code, false, 144, y + 2, 36);
         range(text, sizeof(text), d, p.rtl);
-        p.text(338, y + 5, text, M, 150, Align::Right);
+        p.text(338, y + 1, text, M, 150, Align::Right);
         percent(text, sizeof(text), d.rain);
-        p.text(kScreenW - kMargin, y + 9, text, S, 62, Align::Right);
-        if (d.rain != kRainUnknown) p.gauge(352, y + 17, 42, d.rain);
+        p.text(kScreenW - kMargin, y + 5, text, S, 62, Align::Right);
+        if (d.rain != kRainUnknown) p.gauge(352, y + 13, 42, d.rain);
         if (i) p.hair(kMargin, y, kInner);
     }
 }
